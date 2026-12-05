@@ -33,6 +33,16 @@ class MoneybookViewModel:ViewModel(){
  fun addPayment(name:String,balance:Long,type:String)=viewModelScope.launch{runCatching{api.addPayment(state.auth!!.ledgerId,PaymentCreate(type,name,balance))}.onSuccess{refresh()}.onFailure{fail(it)}}
  private fun ledgerId() = checkNotNull(state.auth).ledgerId
  suspend fun transactionDetail(id: Long) = api.transactionDetail(id)
+ suspend fun editTransaction(transaction: MoneyTx, request: TxCreate) {
+     api.editTransaction(transaction.id, TxEdit(request, transaction.version))
+     refresh()
+ }
+
+ suspend fun saveTransfer(transaction: MoneyTx?, request: TransferRequest) {
+     if (transaction == null) api.addTransfer(ledgerId(), request)
+     else api.editTransfer(transaction.id, TransferEdit(request, transaction.version))
+     refresh()
+ }
  suspend fun receiptCandidates(details: ReceiptDetails) = api.receiptCandidates(ledgerId(), details)
  suspend fun confirmReceipt(receipt: ReceiptConfirm) = api.confirmReceipt(ledgerId(), receipt).also { refresh() }
  suspend fun addCashWallet(name: String): PaymentMethod =
@@ -52,6 +62,7 @@ class MainActivity:ComponentActivity(){override fun onCreate(savedInstanceState:
 fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var dialog by remember { mutableStateOf<String?>(null) }
     var transaction by remember { mutableStateOf<MoneyTx?>(null) }
+    var edit by remember { mutableStateOf<TransactionDetail?>(null) }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
         Text("${s.auth?.nickname}님의 가계부", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -66,7 +77,10 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             OutlinedButton({ dialog = "payments" }) { Text("결제수단") }
             OutlinedButton({ dialog = "category" }) { Text("카테고리") }
         }
-        OutlinedButton({ dialog = "receipt" }) { Text("영수증 등록") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ dialog = "receipt" }) { Text("영수증 등록") }
+            OutlinedButton({ dialog = "transfer" }) { Text("이체 등록") }
+        }
         Text("최근 내역", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (s.transactions.isEmpty()) {
@@ -74,14 +88,29 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         } else {
             LazyColumn {
                 items(s.transactions, key = { it.id }) { item ->
-                    val expense = item.type == "EXPENSE"
+                    val label = when (item.type) {
+                        "TRANSFER" -> "이체"
+                        "EXPENSE" -> "지출"
+                        else -> "수입"
+                    }
+                    val prefix = when (item.type) {
+                        "TRANSFER" -> ""
+                        "EXPENSE" -> "−"
+                        else -> "+"
+                    }
                     ListItem(
                         modifier = Modifier.clickable { transaction = item },
-                        headlineContent = { Text(item.merchant ?: item.memo ?: if (expense) "지출" else "수입") },
-                        supportingContent = { Text(item.occurredAt.take(10)) },
+                        headlineContent = { Text(item.merchant ?: item.memo ?: label) },
+                        supportingContent = {
+                            val date = localTime(item.occurredAt).take(10)
+                            Text(if (item.type == "TRANSFER") "$date · 이체" else date)
+                        },
                         trailingContent = {
-                            Text((if (expense) "−" else "+") + won(item.amount),
-                                color = if (expense) Color(0xFFE05252) else Color(0xFF276749))
+                            Text(prefix + won(item.amount), color = when (item.type) {
+                                "EXPENSE" -> Color(0xFFE05252)
+                                "TRANSFER" -> MaterialTheme.colorScheme.onSurface
+                                else -> Color(0xFF276749)
+                            })
                         }
                     )
                     HorizontalDivider()
@@ -95,8 +124,15 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         "payment" -> PaymentDialog({ dialog = "payments" }, vm::addPayment)
         "category" -> CategoryDialog({ dialog = null }, vm::addCategory)
         "tx" -> TxDialog(s.categories, s.payments, { dialog = null }, vm::addTx)
+        "transfer" -> TransactionEditor(s, vm, null) { dialog = null }
     }
-    transaction?.let { item -> TransactionDetails(item.id, vm, { transaction = null }) }
+    transaction?.let { item ->
+        TransactionDetails(item.id, vm, { transaction = null }) { details ->
+            transaction = null
+            edit = details
+        }
+    }
+    edit?.let { TransactionEditor(s, vm, it) { edit = null } }
 }
 @Composable fun Amount(label:String,value:Long,color:Color){Column{Text(label,color=Color.Gray);Text(won(value),fontWeight=FontWeight.Bold,color=color)}}
 fun won(v:Long)=NumberFormat.getCurrencyInstance(Locale.KOREA).format(v)

@@ -10,20 +10,37 @@ data class AuthRequest(val email:String,val password:String,val nickname:String?
 data class AuthResponse(val accessToken:String,val memberId:Long,val ledgerId:Long,val nickname:String)
 data class Category(val id:Long,val type:String,val name:String)
 data class PaymentMethod(val id:Long,val type:String,val name:String,val balance:Long)
-data class MoneyTx(val id:Long,val type:String,val amount:Long,val occurredAt:String,val categoryId:Long,val paymentMethodId:Long,val merchant:String?,val memo:String?)
+data class MoneyTx(
+    val id: Long, val type: String, val amount: Long, val occurredAt: String, val categoryId: Long?,
+    val paymentMethodId: Long, val merchant: String?, val memo: String?, val version: Long,
+    val destinationPaymentMethodId: Long?, val feeAmount: Long
+)
 data class Summary(val income:Long,val expense:Long,val balance:Long)
 data class LinkedReceipt(val id: Long, val merchant: String?, val amount: Long, val occurredAt: String)
 data class TransactionDetail(
     val transaction: MoneyTx,
     val paymentName: String?,
+    val destinationPaymentName: String?,
     val categoryName: String?,
     val receipts: List<LinkedReceipt>
 )
 data class CategoryCreate(val type:String,val name:String,val icon:String="label",val color:String="#4F7664")
 data class PaymentCreate(val type:String,val name:String,val balance:Long)
 data class TxCreate(val type:String,val amount:Long,val occurredAt:String,val categoryId:Long,val paymentMethodId:Long,val merchant:String?,val memo:String?)
+data class TxEdit(val transaction: TxCreate, val version: Long)
+data class TransferRequest(
+    val amount: Long, val feeAmount: Long, val occurredAt: String,
+    val fromPaymentMethodId: Long, val toPaymentMethodId: Long, val memo: String?
+)
+data class TransferEdit(val transfer: TransferRequest, val version: Long)
 
 interface MoneybookApi {
+ @PATCH("api/v1/transactions/{id}")
+ suspend fun editTransaction(@Path("id") id: Long, @Body request: TxEdit): MoneyTx
+ @POST("api/v1/ledgers/{id}/transfers")
+ suspend fun addTransfer(@Path("id") id: Long, @Body request: TransferRequest): MoneyTx
+ @PATCH("api/v1/transfers/{id}")
+ suspend fun editTransfer(@Path("id") id: Long, @Body request: TransferEdit): MoneyTx
  @GET("api/v1/transactions/{id}")
  suspend fun transactionDetail(@Path("id") id: Long): TransactionDetail
  @POST("api/v1/ledgers/{id}/receipts/candidates")

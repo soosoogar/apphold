@@ -35,11 +35,11 @@ internal fun PaymentBalances(payments: List<PaymentMethod>, close: () -> Unit, a
 
 private val displayTime = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
 private val seoul = ZoneId.of("Asia/Seoul")
-private fun localTime(timestamp: String): String =
+internal fun localTime(timestamp: String): String =
     OffsetDateTime.parse(timestamp).atZoneSameInstant(seoul).format(displayTime)
 
 @Composable
-internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> Unit) {
+internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> Unit, edit: (TransactionDetail) -> Unit) {
     var detail by remember(id) { mutableStateOf<TransactionDetail?>(null) }
     var error by remember(id) { mutableStateOf(false) }
     var attempt by remember(id) { mutableIntStateOf(0) }
@@ -71,11 +71,21 @@ internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> U
                     data == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     else -> {
                         val transaction = data.transaction
-                        val type = if (transaction.type == "INCOME") "수입" else "지출"
+                        val type = when (transaction.type) {
+                            "INCOME" -> "수입"
+                            "TRANSFER" -> "이체"
+                            else -> "지출"
+                        }
                         Text(transaction.merchant ?: type, style = MaterialTheme.typography.titleLarge)
                         Text("$type ${won(transaction.amount)}")
                         Text(localTime(transaction.occurredAt))
-                        data.paymentName?.let { Text("결제수단 · $it") }
+                        if (transaction.type == "TRANSFER") {
+                            data.paymentName?.let { Text("출금 수단 · $it") }
+                            data.destinationPaymentName?.let { Text("입금 수단 · $it") }
+                            Text("이체 수수료 · ${won(transaction.feeAmount)}")
+                        } else {
+                            data.paymentName?.let { Text("결제수단 · $it") }
+                        }
                         data.categoryName?.let { Text("카테고리 · $it") }
                         transaction.memo?.takeIf(String::isNotBlank)?.let { Text("메모 · $it") }
                         HorizontalDivider()
@@ -94,6 +104,7 @@ internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> U
                 }
             }
         },
-        confirmButton = { TextButton(onClick = close) { Text("닫기") } }
+        confirmButton = { detail?.let { data -> Button(onClick = { edit(data) }) { Text("수정") } } },
+        dismissButton = { TextButton(onClick = close) { Text("닫기") } }
     )
 }
