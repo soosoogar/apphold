@@ -1,0 +1,17 @@
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/moneybook}
+    username: ${DB_USERNAME:moneybook}
+    password: ${DB_PASSWORD:moneybook}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+server:
+  port: ${PORT:8080}
+app:
+  jwt-secret: ${JWT_SECRET:change-this-development-secret-key-at-least-32-bytes}
+  access-token-minutes: 60
+

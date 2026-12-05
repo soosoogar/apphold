@@ -1,0 +1,63 @@
+package com.example.moneybook
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
+import java.time.OffsetDateTime
+import java.time.YearMonth
+import java.text.NumberFormat
+import java.util.Locale
+
+data class UiState(val auth:AuthResponse?=null,val categories:List<Category> = emptyList(),val payments:List<PaymentMethod> = emptyList(),val transactions:List<MoneyTx> = emptyList(),val summary:Summary=Summary(0,0,0),val loading:Boolean=false,val error:String?=null)
+
+class MoneybookViewModel:ViewModel(){
+ var state by mutableStateOf(UiState()); private var token:String?=null; private val api=ApiFactory.create{token}
+ fun authenticate(email:String,password:String,nickname:String,signup:Boolean)=viewModelScope.launch{runCatching{state=state.copy(loading=true,error=null);if(signup)api.signup(AuthRequest(email,password,nickname)) else api.login(AuthRequest(email,password))}.onSuccess{token=it.accessToken;state=state.copy(auth=it,loading=false);refresh()}.onFailure{fail(it)}}
+ fun refresh()=viewModelScope.launch{val id=state.auth?.ledgerId?:return@launch;runCatching{val c=api.categories(id);val p=api.payments(id);val t=api.transactions(id);val s=api.summary(id,YearMonth.now().toString());UiState(state.auth,c,p,t,s)}.onSuccess{state=it}.onFailure{fail(it)}}
+ fun addPayment(name:String,balance:Long)=viewModelScope.launch{runCatching{api.addPayment(state.auth!!.ledgerId,PaymentCreate("ACCOUNT",name,balance))}.onSuccess{refresh()}.onFailure{fail(it)}}
+ fun addCategory(name:String,type:String)=viewModelScope.launch{runCatching{api.addCategory(state.auth!!.ledgerId,CategoryCreate(type,name))}.onSuccess{refresh()}.onFailure{fail(it)}}
+ fun addTx(type:String,amount:Long,category:Long,payment:Long,merchant:String,memo:String)=viewModelScope.launch{runCatching{api.addTransaction(state.auth!!.ledgerId,TxCreate(type,amount,OffsetDateTime.now().toString(),category,payment,merchant.ifBlank{null},memo.ifBlank{null}))}.onSuccess{refresh()}.onFailure{fail(it)}}
+ private fun fail(t:Throwable){state=state.copy(loading=false,error=t.message?:"요청에 실패했습니다.")}
+}
+
+class MainActivity:ComponentActivity(){override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{MaterialTheme(colorScheme=lightColorScheme(primary=Color(0xFF276749),secondary=Color(0xFFE07A5F),background=Color(0xFFF5F7F4))){MoneybookApp()}}}}
+
+@Composable fun MoneybookApp(vm:MoneybookViewModel= viewModel()) { val s=vm.state; Surface(Modifier.fillMaxSize()){if(s.auth==null) LoginScreen(s.loading,s.error,vm::authenticate) else HomeScreen(s,vm)} }
+
+@Composable fun LoginScreen(loading:Boolean,error:String?,submit:(String,String,String,Boolean)->Unit){var email by remember{mutableStateOf("")};var password by remember{mutableStateOf("")};var nickname by remember{mutableStateOf("")};var signup by remember{mutableStateOf(false)};Column(Modifier.fillMaxSize().padding(28.dp),verticalArrangement=Arrangement.Center){Text("모아가계부",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary);Text("오늘의 돈 흐름을 가볍게 모아보세요",modifier=Modifier.padding(bottom=28.dp));OutlinedTextField(email,{email=it},label={Text("이메일")},modifier=Modifier.fillMaxWidth());OutlinedTextField(password,{password=it},label={Text("비밀번호 (8자 이상)")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth().padding(top=10.dp));if(signup)OutlinedTextField(nickname,{nickname=it},label={Text("닉네임")},modifier=Modifier.fillMaxWidth().padding(top=10.dp));error?.let{Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(top=10.dp))};Button({submit(email,password,nickname,signup)},enabled=!loading,modifier=Modifier.fillMaxWidth().padding(top=20.dp)){Text(if(signup)"계정 만들기" else "로그인")};TextButton({signup=!signup},modifier=Modifier.align(Alignment.CenterHorizontally)){Text(if(signup)"이미 계정이 있어요" else "처음이신가요? 회원가입")}}}
+
+@Composable fun HomeScreen(s:UiState,vm:MoneybookViewModel){var dialog by remember{mutableStateOf<String?>(null)};Column(Modifier.fillMaxSize().padding(20.dp)){Text("${s.auth?.nickname}님의 가계부",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold);Row(Modifier.fillMaxWidth().padding(vertical=18.dp),horizontalArrangement=Arrangement.SpaceBetween){Amount("수입",s.summary.income,Color(0xFF276749));Amount("지출",s.summary.expense,Color(0xFFE05252));Amount("잔액",s.summary.balance,Color.DarkGray)};Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button({dialog="tx"},enabled=s.categories.isNotEmpty()&&s.payments.isNotEmpty()){Text("수입·지출 등록")};OutlinedButton({dialog="payment"}){Text("결제수단")};OutlinedButton({dialog="category"}){Text("카테고리")}};Text("최근 내역",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=24.dp,bottom=8.dp));if(s.transactions.isEmpty())Text("아직 거래가 없어요. 첫 거래를 기록해 보세요.",color=Color.Gray) else LazyColumn{items(s.transactions){t->ListItem(headlineContent={Text(t.merchant?:t.memo?:if(t.type=="INCOME")"수입" else "지출")},supportingContent={Text(t.occurredAt.take(10))},trailingContent={Text((if(t.type=="EXPENSE")"-" else "+")+won(t.amount),color=if(t.type=="EXPENSE")Color(0xFFE05252) else Color(0xFF276749))});HorizontalDivider()}};s.error?.let{Text(it,color=MaterialTheme.colorScheme.error)}};when(dialog){"payment"->PaymentDialog({dialog=null},vm::addPayment);"category"->CategoryDialog({dialog=null},vm::addCategory);"tx"->TxDialog(s.categories,s.payments,{dialog=null},vm::addTx)}}
+@Composable fun Amount(label:String,value:Long,color:Color){Column{Text(label,color=Color.Gray);Text(won(value),fontWeight=FontWeight.Bold,color=color)}}
+fun won(v:Long)=NumberFormat.getCurrencyInstance(Locale.KOREA).format(v)
+
+@Composable fun PaymentDialog(close:()->Unit,save:(String,Long)->Unit){var name by remember{mutableStateOf("")};var balance by remember{mutableStateOf("")};AlertDialog(close,{Button({save(name,balance.toLongOrNull()?:0);close()}){Text("저장")}},dismissButton={TextButton(close){Text("취소")}},title={Text("결제수단 추가")},text={Column{OutlinedTextField(name,{name=it},label={Text("이름 (예: 생활비 통장)")});OutlinedTextField(balance,{balance=it.filter(Char::isDigit)},label={Text("현재 잔액")})}})}
+@Composable fun CategoryDialog(close:()->Unit,save:(String,String)->Unit){var name by remember{mutableStateOf("")};var type by remember{mutableStateOf("EXPENSE")};AlertDialog(close,{Button({save(name,type);close()}){Text("저장")}},dismissButton={TextButton(close){Text("취소")}},title={Text("카테고리 추가")},text={Column{Row{FilterChip(type=="EXPENSE",{type="EXPENSE"},{Text("지출")});Spacer(Modifier.width(8.dp));FilterChip(type=="INCOME",{type="INCOME"},{Text("수입")})};OutlinedTextField(name,{name=it},label={Text("카테고리 이름")})}})}
+@Composable
+fun TxDialog(categories:List<Category>,payments:List<PaymentMethod>,close:()->Unit,save:(String,Long,Long,Long,String,String)->Unit) {
+ var type by remember { mutableStateOf("EXPENSE") }; var amount by remember { mutableStateOf("") }; var merchant by remember { mutableStateOf("") }; var memo by remember { mutableStateOf("") }
+ val cs=categories.filter { it.type==type }; var ci by remember(type) { mutableIntStateOf(0) }; var pi by remember { mutableIntStateOf(0) }
+ AlertDialog(onDismissRequest=close,confirmButton={Button(onClick={if(cs.isNotEmpty()&&payments.isNotEmpty()){save(type,amount.toLongOrNull()?:0,cs[ci.coerceAtMost(cs.lastIndex)].id,payments[pi.coerceAtMost(payments.lastIndex)].id,merchant,memo);close()}},enabled=(amount.toLongOrNull()?:0)>0){Text("등록")}},dismissButton={TextButton(close){Text("취소")}},title={Text("수입·지출 등록")},text={
+  LazyColumn { item {
+   Row { FilterChip(type=="EXPENSE",{type="EXPENSE"},{Text("지출")}); Spacer(Modifier.width(8.dp)); FilterChip(type=="INCOME",{type="INCOME"},{Text("수입")}) }
+   OutlinedTextField(amount,{amount=it.filter(Char::isDigit)},label={Text("금액")})
+   Text("카테고리",modifier=Modifier.padding(top=12.dp)); cs.forEachIndexed { i,c->FilterChip(ci==i,{ci=i},{Text(c.name)},modifier=Modifier.padding(end=4.dp)) }
+   Text("결제수단",modifier=Modifier.padding(top=12.dp)); payments.forEachIndexed { i,p->FilterChip(pi==i,{pi=i},{Text(p.name)},modifier=Modifier.padding(end=4.dp)) }
+   OutlinedTextField(merchant,{merchant=it},label={Text("가맹점")}); OutlinedTextField(memo,{memo=it},label={Text("메모")})
+  } }
+ })
+}

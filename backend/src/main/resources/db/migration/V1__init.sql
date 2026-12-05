@@ -1,0 +1,7 @@
+create table members (id bigserial primary key, email varchar(190) not null unique, password_hash varchar(100) not null, nickname varchar(50) not null, timezone varchar(50) not null, currency varchar(3) not null, status varchar(20) not null);
+create table ledgers (id bigserial primary key, owner_id bigint not null references members(id), name varchar(100) not null, currency varchar(3) not null);
+create table categories (id bigserial primary key, ledger_id bigint not null references ledgers(id), type varchar(20) not null, name varchar(50) not null, icon varchar(50), color varchar(20), is_default boolean not null, active boolean not null);
+create table payment_methods (id bigserial primary key, ledger_id bigint not null references ledgers(id), type varchar(30) not null, name varchar(60) not null, balance bigint not null, active boolean not null);
+create table transactions (id bigserial primary key, ledger_id bigint not null references ledgers(id), type varchar(20) not null, amount bigint not null check(amount > 0), occurred_at timestamp with time zone not null, category_id bigint references categories(id), payment_method_id bigint not null references payment_methods(id), merchant varchar(100), memo varchar(500), source varchar(20) not null, version bigint not null default 0, deleted_at timestamp with time zone);
+create index idx_transactions_ledger_occurred on transactions(ledger_id, occurred_at desc);
+
