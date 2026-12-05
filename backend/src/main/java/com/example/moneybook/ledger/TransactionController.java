@@ -5,10 +5,21 @@ import com.example.moneybook.domain.*; import com.example.moneybook.repo.*; impo
  public TransactionController(TransactionRepository t,PaymentMethodRepository p,CategoryRepository c,LedgerAccess a){txs=t;payments=p;categories=c;access=a;}
  public record Request(@NotNull MoneyTransaction.Type type,@Positive long amount,@NotNull OffsetDateTime occurredAt,@NotNull Long categoryId,@NotNull Long paymentMethodId,@Size(max=100) String merchant,@Size(max=500) String memo){}
  public record Summary(long income,long expense,long balance){}
- @PostMapping("/ledgers/{ledger}/transactions") @Transactional MoneyTransaction add(@PathVariable Long ledger,@Valid @RequestBody Request r,Authentication a){access.require(ledger,a);categories.findByIdAndLedgerId(r.categoryId(),ledger).orElseThrow(()->new IllegalArgumentException("카테고리가 올바르지 않습니다."));var p=payments.findByIdAndLedgerId(r.paymentMethodId(),ledger).orElseThrow(()->new IllegalArgumentException("결제수단이 올바르지 않습니다."));if(!p.active)throw new IllegalArgumentException("숨김 처리된 결제수단입니다.");apply(p,r.type(),r.amount());payments.save(p);return txs.save(new MoneyTransaction(ledger,r.type(),r.amount(),r.occurredAt(),r.categoryId(),r.paymentMethodId(),r.merchant(),r.memo()));}
+ @PostMapping("/ledgers/{ledger}/transactions")
+ @Transactional
+ public MoneyTransaction add(@PathVariable Long ledger, @Valid @RequestBody Request r, Authentication a) {
+  access.lock(ledger,a);
+  var category = categories.findByIdAndLedgerId(r.categoryId(),ledger)
+      .filter(c -> c.active && c.type.name().equals(r.type().name()))
+      .orElseThrow(() -> new IllegalArgumentException("거래 유형에 맞는 카테고리를 선택하세요."));
+  var payment = payments.lock(r.paymentMethodId(),ledger)
+      .filter(p -> p.active).orElseThrow(() -> new IllegalArgumentException("사용 가능한 결제수단을 선택하세요."));
+  apply(payment,r.type(),r.amount());
+  return txs.save(new MoneyTransaction(ledger,r.type(),r.amount(),r.occurredAt(),category.id,payment.id,r.merchant(),r.memo()));
+ }
  @GetMapping("/ledgers/{ledger}/transactions") List<MoneyTransaction> list(@PathVariable Long ledger,@RequestParam(required=false) YearMonth month,Authentication a){access.require(ledger,a);YearMonth m=month==null?YearMonth.now(ZoneId.of("Asia/Seoul")):month;return range(ledger,m);}
  @GetMapping("/ledgers/{ledger}/summary") Summary summary(@PathVariable Long ledger,@RequestParam YearMonth month,Authentication a){access.require(ledger,a);long i=0,e=0;for(var t:range(ledger,month)){if(t.type==MoneyTransaction.Type.INCOME)i+=t.amount;else e+=t.amount;}return new Summary(i,e,i-e);}
- @DeleteMapping("/transactions/{id}") @Transactional void delete(@PathVariable Long id,Authentication a){var t=txs.findById(id).orElseThrow();access.require(t.ledgerId,a);if(t.deletedAt!=null)return;var p=payments.findByIdAndLedgerId(t.paymentMethodId,t.ledgerId).orElseThrow();apply(p,t.type,-t.amount);payments.save(p);t.deletedAt=OffsetDateTime.now();txs.save(t);}
+ @DeleteMapping("/transactions/{id}") @Transactional void delete(@PathVariable Long id,Authentication a){var t=txs.findById(id).orElseThrow();access.require(t.ledgerId,a);if(t.deletedAt!=null)return;var p=payments.lock(t.paymentMethodId,t.ledgerId).orElseThrow();apply(p,t.type,-t.amount);payments.save(p);t.deletedAt=OffsetDateTime.now();txs.save(t);}
  private List<MoneyTransaction> range(Long ledger,YearMonth m){ZoneId z=ZoneId.of("Asia/Seoul");return txs.inRange(ledger,m.atDay(1).atStartOfDay(z).toOffsetDateTime(),m.plusMonths(1).atDay(1).atStartOfDay(z).toOffsetDateTime());}
  private void apply(PaymentMethod p,MoneyTransaction.Type t,long a){if(p.type==PaymentMethod.Type.CREDIT_CARD){p.balance+=t==MoneyTransaction.Type.EXPENSE?a:-a;}else{p.balance+=t==MoneyTransaction.Type.INCOME?a:-a;}}
 }

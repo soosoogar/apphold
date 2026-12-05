@@ -17,6 +17,10 @@ data class PaymentCreate(val type:String,val name:String,val balance:Long)
 data class TxCreate(val type:String,val amount:Long,val occurredAt:String,val categoryId:Long,val paymentMethodId:Long,val merchant:String?,val memo:String?)
 
 interface MoneybookApi {
+ @POST("api/v1/ledgers/{id}/receipts/candidates")
+ suspend fun receiptCandidates(@Path("id") id:Long,@Body details:ReceiptDetails):List<ReceiptCandidate>
+ @POST("api/v1/ledgers/{id}/receipts")
+ suspend fun confirmReceipt(@Path("id") id:Long,@Body receipt:ReceiptConfirm):ReceiptResult
  @POST("api/v1/auth/signup") suspend fun signup(@Body body:AuthRequest):AuthResponse
  @POST("api/v1/auth/login") suspend fun login(@Body body:AuthRequest):AuthResponse
  @GET("api/v1/ledgers/{id}/categories") suspend fun categories(@Path("id") id:Long):List<Category>

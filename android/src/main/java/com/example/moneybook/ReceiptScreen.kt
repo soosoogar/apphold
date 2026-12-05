@@ -1,0 +1,255 @@
+package com.example.moneybook
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.FileProvider
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import kotlinx.coroutines.*
+import java.io.File
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class ReceiptDetails(val amount: Long, val occurredAt: String, val merchant: String?, val paymentMethodId: Long?)
+data class ReceiptCandidate(val id: Long, val amount: Long, val occurredAt: String, val merchant: String?, val paymentName: String, val score: Int)
+data class ReceiptConfirm(val clientId: String, val details: ReceiptDetails, val categoryId: Long?, val existingTransactionId: Long?)
+data class ReceiptResult(val transactionId: Long)
+
+internal val paymentTypes = mapOf("ACCOUNT" to "계좌", "CASH" to "현금 지갑", "DEBIT_CARD" to "체크카드", "CREDIT_CARD" to "신용카드")
+private val zone = ZoneId.of("Asia/Seoul")
+private val dateFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT)
+private val total = Regex("""최종\s*결제\s*금액|결제\s*금액|합\s*계|총\s*액|\bTOTAL\b""", RegexOption.IGNORE_CASE)
+private val excluded = Regex("""소\s*계|부가세|받은|거스름|현금영수증|SUB\s*TOTAL|CHANGE|VAT""", RegexOption.IGNORE_CASE)
+private val datePattern = Regex("""(\d{4})[-./]\s*(\d{1,2})[-./]\s*(\d{1,2})\s+(\d{1,2}):(\d{2})""")
+internal data class ReceiptFields(val merchant: String, val date: String, val amount: String, val hint: String?)
+
+internal fun extractReceipt(text: String): ReceiptFields {
+    val lines = text.lines().map(String::trim).filter(String::isNotEmpty)
+    val amount = lines.mapIndexedNotNull { index, line ->
+        val label = total.find(line) ?: return@mapIndexedNotNull null
+        if (excluded.containsMatchIn(line)) return@mapIndexedNotNull null
+        val value = line.substring(label.range.last + 1).trim().trimStart(':', '：', ' ').ifBlank {
+            lines.getOrNull(index + 1).orEmpty()
+        }.trim().trimStart('₩', ' ').trimEnd('원', ' ')
+        if (!Regex("""\d{1,3}(,\d{3})+|\d+""").matches(value)) return@mapIndexedNotNull null
+        value.replace(",", "").toLongOrNull()?.takeIf { it > 0 }
+    }.distinct().singleOrNull()
+    val date = datePattern.find(text)?.groupValues?.drop(1)?.map(String::toInt)?.let {
+        runCatching { LocalDateTime.of(it[0], it[1], it[2], it[3], it[4]).format(dateFormat) }.getOrNull()
+    }
+    val merchant = lines.firstOrNull {
+        it.any(Char::isLetter) && !excluded.containsMatchIn(it) && !total.containsMatchIn(it) &&
+            !Regex("""영수증|매출전표|RECEIPT|사업자|전화|주소""", RegexOption.IGNORE_CASE).containsMatchIn(it)
+    }.orEmpty()
+    val paymentText = lines.filterNot { it.contains("현금영수증") }.joinToString("\n")
+    val cash = Regex("""현금\s*결제|결제\s*수단\s*[:：]?\s*현금|\bCASH\b""", RegexOption.IGNORE_CASE).containsMatchIn(paymentText)
+    val card = Regex("""카드\s*결제|결제\s*수단\s*[:：]?\s*카드|신용카드|체크카드|\bCARD\b""", RegexOption.IGNORE_CASE).containsMatchIn(paymentText)
+    val hint = when {
+        cash && !card -> "CASH"
+        card && !cash -> "CARD"
+        else -> null
+    }
+    return ReceiptFields(merchant.take(100), date.orEmpty(), amount?.toString().orEmpty(), hint)
+}
+
+private suspend fun recognize(context: android.content.Context, uri: Uri): ReceiptFields {
+    val image = withContext(Dispatchers.IO) { InputImage.fromFilePath(context, uri) }
+    val recognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+    return suspendCancellableCoroutine { result ->
+        recognizer.process(image)
+            .addOnSuccessListener { result.resume(extractReceipt(it.text)) }
+            .addOnFailureListener { result.resumeWithException(it) }
+            .addOnCompleteListener { recognizer.close() }
+    }
+}
+
+@Composable
+internal fun ReceiptChoice(label: String, selected: String?, options: Map<String, String>, select: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }, enabled = options.isNotEmpty()) {
+            Text(selected?.let(options::get) ?: label)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (key, name) ->
+                DropdownMenuItem(text = { Text(name) }, onClick = { open = false; select(key) })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReceiptScreen(state: UiState, vm: MoneybookViewModel, close: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var photoPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var clientId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
+    var merchant by rememberSaveable { mutableStateOf("") }
+    var date by rememberSaveable { mutableStateOf("") }
+    var amount by rememberSaveable { mutableStateOf("") }
+    var hint by rememberSaveable { mutableStateOf<String?>(null) }
+    var payment by rememberSaveable { mutableStateOf<String?>(null) }
+    var category by rememberSaveable { mutableStateOf<String?>(null) }
+    var walletName by rememberSaveable { mutableStateOf("") }
+    var stage by rememberSaveable { mutableStateOf("image") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var matches by remember { mutableStateOf<List<ReceiptCandidate>?>(null) }
+
+    fun clearPhoto() {
+        photoPath?.let { File(it).delete() }
+        photoPath = null
+    }
+    fun runAction(message: String, work: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try { work() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = message }
+            finally { busy = false }
+        }
+    }
+    fun scan(uri: Uri) {
+        stage = "review"
+        matches = null
+        merchant = ""; date = ""; amount = ""; hint = null; payment = null
+        runAction("사진을 읽지 못했습니다. 다시 선택하거나 직접 입력하세요.") {
+            try {
+                val fields = recognize(context, uri)
+                merchant = fields.merchant
+                date = fields.date
+                amount = fields.amount
+                hint = fields.hint
+                payment = state.payments.filter {
+                    when (fields.hint) {
+                        "CASH" -> it.type == "CASH"
+                        "CARD" -> it.type == "CREDIT_CARD" || it.type == "DEBIT_CARD"
+                        else -> false
+                    }
+                }.singleOrNull()?.id?.toString()
+                if (listOf(merchant, date, amount).all(String::isBlank)) {
+                    error = "읽을 수 있는 항목이 없습니다. 다시 촬영하거나 직접 입력하세요."
+                }
+            } finally { clearPhoto() }
+        }
+    }
+    fun photoUri(file: File) = FileProvider.getUriForFile(context, context.packageName + ".receipts", file)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let(::scan) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        if (success) photoPath?.let { scan(photoUri(File(it))) } else clearPhoto()
+    }
+    fun dismiss() {
+        if (!busy) {
+            clearPhoto()
+            close()
+        }
+    }
+    val timestamp = runCatching { LocalDateTime.parse(date, dateFormat).atZone(zone).toOffsetDateTime() }.getOrNull()
+    val value = amount.toLongOrNull()?.takeIf { it > 0 }
+    val details = if (timestamp != null && value != null) {
+        ReceiptDetails(value, timestamp.toString(), merchant.trim().ifEmpty { null }, payment?.toLongOrNull())
+    } else null
+    val categories = state.categories.filter { it.type == "EXPENSE" }.associate { it.id.toString() to it.name }
+    val payments = state.payments.associate { it.id.toString() to (it.name + " · " + paymentTypes[it.type]) }
+    fun confirm(existing: Long?) {
+        val confirmed = details ?: return
+        runAction("저장에 실패했습니다. 입력값을 확인한 뒤 다시 시도하세요.") {
+            vm.confirmReceipt(ReceiptConfirm(clientId, confirmed, category?.toLongOrNull(), existing))
+            stage = if (existing == null) "saved" else "linked"
+        }
+    }
+
+    Dialog(onDismissRequest = ::dismiss) {
+        Surface(shape = MaterialTheme.shapes.extraLarge) {
+            Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("영수증 등록", style = MaterialTheme.typography.headlineSmall)
+                if (stage == "saved" || stage == "linked") {
+                    Text(if (stage == "saved") "지출을 저장했습니다." else "기존 카드 거래에 영수증을 연결했습니다.")
+                    Button(onClick = ::dismiss) { Text("확인") }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = !busy, onClick = {
+                            try {
+                                clearPhoto()
+                                val folder = File(context.cacheDir, "receipts").apply { mkdirs() }
+                                val file = File.createTempFile("receipt-", ".jpg", folder)
+                                photoPath = file.path
+                                camera.launch(photoUri(file))
+                            } catch (_: Exception) {
+                                clearPhoto()
+                                error = "카메라를 열 수 없습니다. 사진 선택을 사용하세요."
+                            }
+                        }) { Text("촬영") }
+                        OutlinedButton(enabled = !busy, onClick = { picker.launch("image/*") }) { Text("사진 선택") }
+                    }
+                    if (stage == "image") TextButton(onClick = { stage = "review" }) { Text("직접 입력") }
+                    if (stage == "review") {
+                        Text("인식된 항목을 확인하고 빈 항목을 채우세요.")
+                        OutlinedTextField(merchant, { merchant = it.take(100); matches = null }, enabled = !busy, label = { Text("가맹점") })
+                        OutlinedTextField(date, { date = it; matches = null }, enabled = !busy, label = { Text("결제 일시 (YYYY-MM-DD HH:mm)") })
+                        OutlinedTextField(amount, { amount = it.filter { ch -> ch in '0'..'9' }; matches = null }, enabled = !busy, label = { Text("최종 결제금액 (원)") })
+                        Text(when (hint) {
+                            "CASH" -> "현금 결제로 인식했습니다."
+                            "CARD" -> "카드 결제로 인식했습니다."
+                            else -> "결제수단을 확인하세요."
+                        })
+                        if (!busy) {
+                            ReceiptChoice("결제수단 선택", payment, payments) { payment = it; matches = null }
+                            ReceiptChoice("지출 카테고리 선택", category, categories) { category = it }
+                            if (state.payments.none { it.type == "CASH" }) {
+                                OutlinedTextField(walletName, { walletName = it.take(60) }, label = { Text("새 현금 지갑 이름") })
+                                TextButton(enabled = walletName.isNotBlank(), onClick = {
+                                    runAction("현금 지갑을 등록하지 못했습니다.") {
+                                        payment = vm.addCashWallet(walletName.trim()).id.toString()
+                                        matches = null
+                                    }
+                                }) { Text("현금 지갑 만들기") }
+                            }
+                        }
+                        Button(enabled = !busy && details != null, onClick = {
+                            details?.let { confirmed ->
+                                runAction("중복 후보를 조회하지 못했습니다.") { matches = vm.receiptCandidates(confirmed) }
+                            }
+                        }) { Text("카드 거래 중복 확인") }
+                        matches?.let { candidates ->
+                            Text(if (candidates.isEmpty()) "일치하는 카드 거래가 없습니다." else "기존 카드 거래에 연결")
+                            candidates.forEach { candidate ->
+                                TextButton(enabled = !busy, onClick = { confirm(candidate.id) }) {
+                                    val time = OffsetDateTime.parse(candidate.occurredAt).atZoneSameInstant(zone).format(dateFormat)
+                                    Text((candidate.merchant ?: candidate.paymentName) + " · " + won(candidate.amount) +
+                                        "\n" + candidate.paymentName + " · " + time + " · " + candidate.score + "점")
+                                }
+                            }
+                            Button(enabled = !busy && payment in payments && category in categories, onClick = { confirm(null) }) {
+                                Text(if (candidates.isEmpty()) "지출 저장" else "별도 지출로 저장")
+                            }
+                        }
+                    }
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    TextButton(enabled = !busy, onClick = ::dismiss) { Text("닫기") }
+                }
+            }
+        }
+    }
+}
