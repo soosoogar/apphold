@@ -30,7 +30,11 @@ class MoneybookViewModel:ViewModel(){
  var state by mutableStateOf(UiState()); private var token:String?=null; private val api=ApiFactory.create{token}
  fun authenticate(email:String,password:String,nickname:String,signup:Boolean)=viewModelScope.launch{runCatching{state=state.copy(loading=true,error=null);if(signup)api.signup(AuthRequest(email,password,nickname)) else api.login(AuthRequest(email,password))}.onSuccess{token=it.accessToken;state=state.copy(auth=it,loading=false);refresh()}.onFailure{fail(it)}}
  fun refresh()=viewModelScope.launch{val id=state.auth?.ledgerId?:return@launch;runCatching{val c=api.categories(id);val p=api.payments(id);val t=api.transactions(id);val s=api.summary(id,YearMonth.now().toString());UiState(state.auth,c,p,t,s)}.onSuccess{state=it}.onFailure{fail(it)}}
- fun addPayment(name:String,balance:Long,type:String)=viewModelScope.launch{runCatching{api.addPayment(state.auth!!.ledgerId,PaymentCreate(type,name,balance))}.onSuccess{refresh()}.onFailure{fail(it)}}
+ suspend fun savePayment(existing: PaymentMethod?, request: PaymentCreate) {
+     if (existing == null) api.addPayment(ledgerId(), request)
+     else api.editPayment(existing.id, PaymentEdit(request.name, request.linkedAccountId))
+     refresh()
+ }
  private fun ledgerId() = checkNotNull(state.auth).ledgerId
  suspend fun transactionDetail(id: Long) = api.transactionDetail(id)
  suspend fun editTransaction(transaction: MoneyTx, request: TxCreate) {
@@ -47,7 +51,11 @@ class MoneybookViewModel:ViewModel(){
  suspend fun confirmReceipt(receipt: ReceiptConfirm) = api.confirmReceipt(ledgerId(), receipt).also { refresh() }
  suspend fun addCashWallet(name: String): PaymentMethod =
      api.addPayment(ledgerId(), PaymentCreate("CASH", name, 0)).also { refresh() }
- fun addCategory(name:String,type:String)=viewModelScope.launch{runCatching{api.addCategory(state.auth!!.ledgerId,CategoryCreate(type,name))}.onSuccess{refresh()}.onFailure{fail(it)}}
+ suspend fun saveCategory(existing: Category?, type: String, name: String) {
+     if (existing == null) api.addCategory(ledgerId(), CategoryCreate(type, name))
+     else api.editCategory(existing.id, CategoryEdit(name))
+     refresh()
+ }
  fun addTx(type:String,amount:Long,category:Long,payment:Long,merchant:String,memo:String)=viewModelScope.launch{runCatching{api.addTransaction(state.auth!!.ledgerId,TxCreate(type,amount,OffsetDateTime.now().toString(),category,payment,merchant.ifBlank{null},memo.ifBlank{null}))}.onSuccess{refresh()}.onFailure{fail(it)}}
  private fun fail(t:Throwable){state=state.copy(loading=false,error=t.message?:"요청에 실패했습니다.")}
 }
@@ -63,6 +71,8 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var dialog by remember { mutableStateOf<String?>(null) }
     var transaction by remember { mutableStateOf<MoneyTx?>(null) }
     var edit by remember { mutableStateOf<TransactionDetail?>(null) }
+    var paymentEdit by remember { mutableStateOf<PaymentMethod?>(null) }
+    var categoryEdit by remember { mutableStateOf<Category?>(null) }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
         Text("${s.auth?.nickname}님의 가계부", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -120,9 +130,16 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     }
     when (dialog) {
         "receipt" -> ReceiptScreen(s, vm) { dialog = null }
-        "payments" -> PaymentBalances(s.payments, { dialog = null }, { dialog = "payment" })
-        "payment" -> PaymentDialog({ dialog = "payments" }, vm::addPayment)
-        "category" -> CategoryDialog({ dialog = null }, vm::addCategory)
+        "payments" -> PaymentBalances(s.payments, { dialog = null }, { paymentEdit = null; dialog = "payment" }) {
+            paymentEdit = it
+            dialog = "payment"
+        }
+        "payment" -> PaymentEditor(s.payments, paymentEdit, vm) { dialog = "payments" }
+        "category" -> CategoryList(s.categories, { dialog = null }, { categoryEdit = null; dialog = "category-editor" }) {
+            categoryEdit = it
+            dialog = "category-editor"
+        }
+        "category-editor" -> CategoryEditor(categoryEdit, vm) { dialog = "category" }
         "tx" -> TxDialog(s.categories, s.payments, { dialog = null }, vm::addTx)
         "transfer" -> TransactionEditor(s, vm, null) { dialog = null }
     }
@@ -137,8 +154,6 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
 @Composable fun Amount(label:String,value:Long,color:Color){Column{Text(label,color=Color.Gray);Text(won(value),fontWeight=FontWeight.Bold,color=color)}}
 fun won(v:Long)=NumberFormat.getCurrencyInstance(Locale.KOREA).format(v)
 
-@Composable fun PaymentDialog(close:()->Unit,save:(String,Long,String)->Unit){var name by remember{mutableStateOf("")};var type by remember{mutableStateOf("ACCOUNT")};var balance by remember{mutableStateOf("")};AlertDialog(close,{Button({save(name,balance.toLongOrNull()?:0,type);close()}){Text("저장")}},dismissButton={TextButton(close){Text("취소")}},title={Text("결제수단 추가")},text={Column{ReceiptChoice("종류",type,paymentTypes){type=it};OutlinedTextField(name,{name=it},label={Text("이름 (예: 생활비 통장)")});OutlinedTextField(balance,{balance=it.filter(Char::isDigit)},label={Text("현재 잔액")})}})}
-@Composable fun CategoryDialog(close:()->Unit,save:(String,String)->Unit){var name by remember{mutableStateOf("")};var type by remember{mutableStateOf("EXPENSE")};AlertDialog(close,{Button({save(name,type);close()}){Text("저장")}},dismissButton={TextButton(close){Text("취소")}},title={Text("카테고리 추가")},text={Column{Row{FilterChip(type=="EXPENSE",{type="EXPENSE"},{Text("지출")});Spacer(Modifier.width(8.dp));FilterChip(type=="INCOME",{type="INCOME"},{Text("수입")})};OutlinedTextField(name,{name=it},label={Text("카테고리 이름")})}})}
 @Composable
 fun TxDialog(categories:List<Category>,payments:List<PaymentMethod>,close:()->Unit,save:(String,Long,Long,Long,String,String)->Unit) {
  var type by remember { mutableStateOf("EXPENSE") }; var amount by remember { mutableStateOf("") }; var merchant by remember { mutableStateOf("") }; var memo by remember { mutableStateOf("") }

@@ -13,7 +13,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun PaymentBalances(payments: List<PaymentMethod>, close: () -> Unit, add: () -> Unit) {
+internal fun PaymentBalances(payments: List<PaymentMethod>, close: () -> Unit, add: () -> Unit,
+                             edit: (PaymentMethod) -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         title = { Text("결제수단별 잔액") },
@@ -21,9 +22,16 @@ internal fun PaymentBalances(payments: List<PaymentMethod>, close: () -> Unit, a
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 if (payments.isEmpty()) Text("등록한 결제수단이 없습니다.")
                 payments.forEach { method ->
-                    val balanceLabel = if (method.type == "CREDIT_CARD") "사용액" else "잔액"
                     Text(method.name, style = MaterialTheme.typography.titleMedium)
-                    Text("${paymentTypes[method.type] ?: method.type} · $balanceLabel ${won(method.balance)}")
+                    if (method.type == "DEBIT_CARD") {
+                        val account = payments.firstOrNull { it.id == method.linkedAccountId }
+                        Text("체크카드 · ${account?.name ?: "연결 계좌 미설정"}")
+                        account?.let { Text("연결 계좌 잔액 · ${won(it.balance)}") }
+                    } else {
+                        val label = if (method.type == "CREDIT_CARD") "사용액" else "잔액"
+                        Text("${paymentTypes[method.type] ?: method.type} · $label ${won(method.balance)}")
+                    }
+                    TextButton(onClick = { edit(method) }) { Text("${method.name} 편집") }
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 }
             }
@@ -85,6 +93,7 @@ internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> U
                             Text("이체 수수료 · ${won(transaction.feeAmount)}")
                         } else {
                             data.paymentName?.let { Text("결제수단 · $it") }
+                            data.debitAccountName?.let { Text("잔액 반영 계좌 · $it") }
                         }
                         data.categoryName?.let { Text("카테고리 · $it") }
                         transaction.memo?.takeIf(String::isNotBlank)?.let { Text("메모 · $it") }

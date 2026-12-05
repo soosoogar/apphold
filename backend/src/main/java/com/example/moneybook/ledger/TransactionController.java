@@ -25,7 +25,8 @@ import org.springframework.web.server.ResponseStatusException;
                                @NotNull Long toPaymentMethodId, @Size(max=500) String memo) {}
  public record TransferEdit(@NotNull @Valid TransferRequest transfer, @NotNull @PositiveOrZero Long version) {}
  public record ReceiptDetails(Long id, String merchant, long amount, OffsetDateTime occurredAt) {}
- public record Detail(MoneyTransaction transaction, String paymentName, String destinationPaymentName, String categoryName,
+ public record Detail(MoneyTransaction transaction, String paymentName, String destinationPaymentName,
+                      String debitAccountName, String categoryName,
                       List<ReceiptDetails> receipts) {}
 
  @GetMapping("/transactions/{id}")
@@ -42,7 +43,9 @@ import org.springframework.web.server.ResponseStatusException;
       payments.findByIdAndLedgerId(transaction.destinationPaymentMethodId, transaction.ledgerId).map(p -> p.name).orElse(null);
   var linkedReceipts = receipts.findByLedgerIdAndTransactionIdOrderByIdAsc(transaction.ledgerId, id).stream()
       .map(r -> new ReceiptDetails(r.id, r.merchant, r.amount, r.occurredAt)).toList();
-  return new Detail(transaction, paymentName, destination, categoryName, linkedReceipts);
+  var debitAccount = transaction.debitAccountId == null ? null :
+      payments.findByIdAndLedgerId(transaction.debitAccountId, transaction.ledgerId).map(p -> p.name).orElse(null);
+  return new Detail(transaction, paymentName, destination, debitAccount, categoryName, linkedReceipts);
  }
  @PostMapping("/ledgers/{ledger}/transactions")
  @Transactional
@@ -98,8 +101,15 @@ import org.springframework.web.server.ResponseStatusException;
       .filter(c -> c.type.name().equals(request.type().name()) &&
           (c.active || (previous && c.id.equals(transaction.categoryId))))
       .orElseThrow(() -> new IllegalArgumentException("거래 유형에 맞는 카테고리를 선택하세요."));
-  requirePayment(transaction.ledgerId, request.paymentMethodId(),
-      previous && request.paymentMethodId().equals(transaction.paymentMethodId));
+  boolean samePayment = previous && request.paymentMethodId().equals(transaction.paymentMethodId);
+  var payment = requirePayment(transaction.ledgerId, request.paymentMethodId(), samePayment);
+  if (!samePayment) {
+   transaction.debitAccountId = null;
+   if (payment.type == PaymentMethod.Type.DEBIT_CARD) {
+    if (payment.linkedAccountId == null) throw new IllegalArgumentException("체크카드의 연결 계좌를 먼저 설정하세요.");
+    transaction.debitAccountId = requirePayment(transaction.ledgerId, payment.linkedAccountId, false).id;
+   }
+  }
   transaction.type = request.type();
   transaction.amount = request.amount();
   transaction.occurredAt = request.occurredAt();
@@ -156,6 +166,10 @@ import org.springframework.web.server.ResponseStatusException;
   if (transaction.type != MoneyTransaction.Type.TRANSFER) {
    boolean increases = (transaction.type == MoneyTransaction.Type.INCOME) != (from.type == PaymentMethod.Type.CREDIT_CARD);
    changeBalance(from, increases ? amount : -amount);
+   if (transaction.debitAccountId != null) {
+    changeBalance(requirePayment(transaction.ledgerId, transaction.debitAccountId, true),
+        increases ? amount : -amount);
+   }
    return;
   }
   var to = requirePayment(transaction.ledgerId, transaction.destinationPaymentMethodId, true);

@@ -11,6 +11,7 @@ import jakarta.persistence.*; import java.time.*;
  @Column(name="payment_method_id",nullable=false) public Long paymentMethodId;
  @Column(name="destination_payment_method_id") public Long destinationPaymentMethodId;
  @Column(name="fee_amount", nullable=false) public long feeAmount;
+ @Column(name="debit_account_id") public Long debitAccountId;
  public String merchant; public String memo;
  @Column(nullable=false) public String source="MANUAL";
  @Version public long version;

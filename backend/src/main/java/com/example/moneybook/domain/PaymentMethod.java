@@ -8,5 +8,6 @@ import jakarta.persistence.*;
  @Column(nullable=false) public String name;
  @Column(nullable=false) public long balance;
  @Column(nullable=false) public boolean active=true;
+ @Column(name="linked_account_id") public Long linkedAccountId;
  protected PaymentMethod(){} public PaymentMethod(Long l,Type t,String n,long b){ledgerId=l;type=t;name=n;balance=b;}
 }

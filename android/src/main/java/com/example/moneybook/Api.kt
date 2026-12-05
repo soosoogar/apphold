@@ -9,7 +9,7 @@ import java.time.OffsetDateTime
 data class AuthRequest(val email:String,val password:String,val nickname:String?=null)
 data class AuthResponse(val accessToken:String,val memberId:Long,val ledgerId:Long,val nickname:String)
 data class Category(val id:Long,val type:String,val name:String)
-data class PaymentMethod(val id:Long,val type:String,val name:String,val balance:Long)
+data class PaymentMethod(val id:Long,val type:String,val name:String,val balance:Long,val linkedAccountId:Long?)
 data class MoneyTx(
     val id: Long, val type: String, val amount: Long, val occurredAt: String, val categoryId: Long?,
     val paymentMethodId: Long, val merchant: String?, val memo: String?, val version: Long,
@@ -21,11 +21,14 @@ data class TransactionDetail(
     val transaction: MoneyTx,
     val paymentName: String?,
     val destinationPaymentName: String?,
+    val debitAccountName: String?,
     val categoryName: String?,
     val receipts: List<LinkedReceipt>
 )
 data class CategoryCreate(val type:String,val name:String,val icon:String="label",val color:String="#4F7664")
-data class PaymentCreate(val type:String,val name:String,val balance:Long)
+data class PaymentCreate(val type:String,val name:String,val balance:Long,val linkedAccountId:Long? = null)
+data class PaymentEdit(val name: String, val linkedAccountId: Long?)
+data class CategoryEdit(val name: String)
 data class TxCreate(val type:String,val amount:Long,val occurredAt:String,val categoryId:Long,val paymentMethodId:Long,val merchant:String?,val memo:String?)
 data class TxEdit(val transaction: TxCreate, val version: Long)
 data class TransferRequest(
@@ -35,6 +38,10 @@ data class TransferRequest(
 data class TransferEdit(val transfer: TransferRequest, val version: Long)
 
 interface MoneybookApi {
+ @PATCH("api/v1/categories/{id}")
+ suspend fun editCategory(@Path("id") id:Long,@Body body:CategoryEdit):Category
+ @PATCH("api/v1/payment-methods/{id}")
+ suspend fun editPayment(@Path("id") id:Long,@Body body:PaymentEdit):PaymentMethod
  @PATCH("api/v1/transactions/{id}")
  suspend fun editTransaction(@Path("id") id: Long, @Body request: TxEdit): MoneyTx
  @POST("api/v1/ledgers/{id}/transfers")
