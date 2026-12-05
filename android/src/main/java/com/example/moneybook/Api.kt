@@ -12,11 +12,20 @@ data class Category(val id:Long,val type:String,val name:String)
 data class PaymentMethod(val id:Long,val type:String,val name:String,val balance:Long)
 data class MoneyTx(val id:Long,val type:String,val amount:Long,val occurredAt:String,val categoryId:Long,val paymentMethodId:Long,val merchant:String?,val memo:String?)
 data class Summary(val income:Long,val expense:Long,val balance:Long)
+data class LinkedReceipt(val id: Long, val merchant: String?, val amount: Long, val occurredAt: String)
+data class TransactionDetail(
+    val transaction: MoneyTx,
+    val paymentName: String?,
+    val categoryName: String?,
+    val receipts: List<LinkedReceipt>
+)
 data class CategoryCreate(val type:String,val name:String,val icon:String="label",val color:String="#4F7664")
 data class PaymentCreate(val type:String,val name:String,val balance:Long)
 data class TxCreate(val type:String,val amount:Long,val occurredAt:String,val categoryId:Long,val paymentMethodId:Long,val merchant:String?,val memo:String?)
 
 interface MoneybookApi {
+ @GET("api/v1/transactions/{id}")
+ suspend fun transactionDetail(@Path("id") id: Long): TransactionDetail
  @POST("api/v1/ledgers/{id}/receipts/candidates")
  suspend fun receiptCandidates(@Path("id") id:Long,@Body details:ReceiptDetails):List<ReceiptCandidate>
  @POST("api/v1/ledgers/{id}/receipts")

@@ -1,10 +1,40 @@
 package com.example.moneybook.ledger;
 import com.example.moneybook.domain.*; import com.example.moneybook.repo.*; import jakarta.validation.Valid; import jakarta.validation.constraints.*; import org.springframework.security.core.Authentication; import org.springframework.transaction.annotation.Transactional; import org.springframework.web.bind.annotation.*; import java.time.*; import java.util.*;
 @RestController @RequestMapping("/api/v1") public class TransactionController {
- private final TransactionRepository txs; private final PaymentMethodRepository payments; private final CategoryRepository categories; private final LedgerAccess access;
- public TransactionController(TransactionRepository t,PaymentMethodRepository p,CategoryRepository c,LedgerAccess a){txs=t;payments=p;categories=c;access=a;}
+ private final TransactionRepository txs;
+ private final PaymentMethodRepository payments;
+ private final CategoryRepository categories;
+ private final LedgerAccess access;
+ private final ReceiptRepository receipts;
+
+ public TransactionController(TransactionRepository txs, PaymentMethodRepository payments,
+                              CategoryRepository categories, LedgerAccess access, ReceiptRepository receipts) {
+  this.txs = txs;
+  this.payments = payments;
+  this.categories = categories;
+  this.access = access;
+  this.receipts = receipts;
+ }
  public record Request(@NotNull MoneyTransaction.Type type,@Positive long amount,@NotNull OffsetDateTime occurredAt,@NotNull Long categoryId,@NotNull Long paymentMethodId,@Size(max=100) String merchant,@Size(max=500) String memo){}
  public record Summary(long income,long expense,long balance){}
+ public record ReceiptDetails(Long id, String merchant, long amount, OffsetDateTime occurredAt) {}
+ public record Detail(MoneyTransaction transaction, String paymentName, String categoryName,
+                      List<ReceiptDetails> receipts) {}
+
+ @GetMapping("/transactions/{id}")
+ @Transactional(readOnly = true)
+ public Detail detail(@PathVariable Long id, Authentication auth) {
+  var transaction = txs.findById(id).filter(t -> t.deletedAt == null)
+      .orElseThrow(() -> new NoSuchElementException("거래를 찾을 수 없습니다."));
+  access.require(transaction.ledgerId, auth);
+  var paymentName = payments.findByIdAndLedgerId(transaction.paymentMethodId, transaction.ledgerId)
+      .map(p -> p.name).orElse(null);
+  var categoryName = categories.findByIdAndLedgerId(transaction.categoryId, transaction.ledgerId)
+      .map(c -> c.name).orElse(null);
+  var linkedReceipts = receipts.findByLedgerIdAndTransactionIdOrderByIdAsc(transaction.ledgerId, id).stream()
+      .map(r -> new ReceiptDetails(r.id, r.merchant, r.amount, r.occurredAt)).toList();
+  return new Detail(transaction, paymentName, categoryName, linkedReceipts);
+ }
  @PostMapping("/ledgers/{ledger}/transactions")
  @Transactional
  public MoneyTransaction add(@PathVariable Long ledger, @Valid @RequestBody Request r, Authentication a) {
