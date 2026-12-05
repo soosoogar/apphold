@@ -37,6 +37,11 @@ class MoneybookViewModel:ViewModel(){
  }
  private fun ledgerId() = checkNotNull(state.auth).ledgerId
  suspend fun transactionDetail(id: Long) = api.transactionDetail(id)
+ suspend fun calendar(month: String) = api.calendar(ledgerId(), month)
+ internal suspend fun browse(filters: BrowseFilters, page: Int) = api.searchTransactions(
+     ledgerId(), filters.from, filters.to, filters.keyword, filters.type,
+     filters.categoryId, filters.paymentId, filters.order, page
+ )
  suspend fun editTransaction(transaction: MoneyTx, request: TxCreate) {
      api.editTransaction(transaction.id, TxEdit(request, transaction.version))
      refresh()
@@ -73,7 +78,10 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var edit by remember { mutableStateOf<TransactionDetail?>(null) }
     var paymentEdit by remember { mutableStateOf<PaymentMethod?>(null) }
     var categoryEdit by remember { mutableStateOf<Category?>(null) }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
+    var browsing by remember { mutableStateOf<String?>(null) }
+    if (browsing != null) {
+        TransactionBrowse(s, vm, browsing == "calendar", { browsing = null }) { transaction = it }
+    } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
         Text("${s.auth?.nickname}님의 가계부", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Amount("수입", s.summary.income, Color(0xFF276749))
@@ -90,6 +98,10 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ dialog = "receipt" }) { Text("영수증 등록") }
             OutlinedButton({ dialog = "transfer" }) { Text("이체 등록") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ browsing = "calendar" }) { Text("캘린더") }
+            OutlinedButton({ browsing = "search" }) { Text("거래 검색") }
         }
         Text("최근 내역", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -149,7 +161,7 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             edit = details
         }
     }
-    edit?.let { TransactionEditor(s, vm, it) { edit = null } }
+    edit?.let { TransactionEditor(s, vm, it) { edit = null; browsing = null } }
 }
 @Composable fun Amount(label:String,value:Long,color:Color){Column{Text(label,color=Color.Gray);Text(won(value),fontWeight=FontWeight.Bold,color=color)}}
 fun won(v:Long)=NumberFormat.getCurrencyInstance(Locale.KOREA).format(v)

@@ -16,6 +16,8 @@ data class MoneyTx(
     val destinationPaymentMethodId: Long?, val feeAmount: Long
 )
 data class Summary(val income:Long,val expense:Long,val balance:Long)
+data class DailyTotals(val date: String, val income: Long, val expense: Long, val transfers: Int, val count: Int)
+data class TransactionPage(val items: List<MoneyTx>, val page: Int, val total: Long, val hasNext: Boolean)
 data class LinkedReceipt(val id: Long, val merchant: String?, val amount: Long, val occurredAt: String)
 data class TransactionDetail(
     val transaction: MoneyTx,
@@ -38,6 +40,14 @@ data class TransferRequest(
 data class TransferEdit(val transfer: TransferRequest, val version: Long)
 
 interface MoneybookApi {
+ @GET("api/v1/ledgers/{id}/calendar")
+ suspend fun calendar(@Path("id") id: Long, @Query("month") month: String): List<DailyTotals>
+ @GET("api/v1/ledgers/{id}/transactions/search")
+ suspend fun searchTransactions(
+     @Path("id") id: Long, @Query("from") from: String?, @Query("to") to: String?,
+     @Query("q") keyword: String?, @Query("type") type: String?, @Query("categoryId") categoryId: Long?,
+     @Query("paymentMethodId") paymentMethodId: Long?, @Query("order") order: String, @Query("page") page: Int
+ ): TransactionPage
  @PATCH("api/v1/categories/{id}")
  suspend fun editCategory(@Path("id") id:Long,@Body body:CategoryEdit):Category
  @PATCH("api/v1/payment-methods/{id}")
