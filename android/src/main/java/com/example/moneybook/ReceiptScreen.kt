@@ -1,6 +1,13 @@
 package com.example.moneybook
 
 import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -16,6 +23,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.Text as RecognizedText
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import kotlinx.coroutines.*
 import java.io.File
@@ -25,8 +33,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.util.UUID
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.tasks.await
 
 data class ReceiptDetails(val amount: Long, val occurredAt: String, val merchant: String?, val paymentMethodId: Long?)
 data class ReceiptCandidate(val id: Long, val amount: Long, val occurredAt: String, val merchant: String?, val paymentName: String, val score: Int)
@@ -37,29 +44,63 @@ data class ReceiptResult(val transactionId: Long)
 internal val paymentTypes = mapOf("ACCOUNT" to "계좌", "CASH" to "현금 지갑", "DEBIT_CARD" to "체크카드", "CREDIT_CARD" to "신용카드")
 private val zone = ZoneId.of("Asia/Seoul")
 private val dateFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT)
-private val total = Regex("""최종\s*결제\s*금액|결제\s*금액|합\s*계|총\s*액|\bTOTAL\b""", RegexOption.IGNORE_CASE)
-private val excluded = Regex("""소\s*계|부가세|받은|거스름|현금영수증|SUB\s*TOTAL|CHANGE|VAT""", RegexOption.IGNORE_CASE)
+private val finalTotal = Regex("""(?:최\s*종|총)\s*결\s*제\s*금\s*액|[총종]\s*주\s*[문분]\s*금\s*액""")
+private val total = Regex("""결\s*제\s*금\s*액|합\s*계|총\s*액|\bTOTAL\b""", RegexOption.IGNORE_CASE)
+private val excluded = Regex("""소\s*계|부가세|할인\s*금액|받은|받을|거스름|현금영수증|SUB\s*TOTAL|CHANGE|VAT""", RegexOption.IGNORE_CASE)
 private val nonMerchant = Regex(
     """영수증|매출전표|RECEIPT|사업자|전화|주소|영업\s*시간|연중\s*무휴|이용해|감사합니다""",
     RegexOption.IGNORE_CASE,
 )
-private val datePattern = Regex("""(\d{4})[-./]\s*(\d{1,2})[-./]\s*(\d{1,2})\s+(\d{1,2}):(\d{2})""")
+private val datePattern = Regex(
+    """(?<!\d)(\d{4})\s*[-./]\s*([0-9O]{1,2})\s*[-./]\s*([0-9O]{1,2})\.?\s*(?:\([월화수목금토일]\)\s*)?(?:(오전|오후)\s*)?(\d{1,2})\s*:\s*(\d{2})(?!\d)""",
+)
+private val receiptAmount = Regex("""(?:₩\s*)?(\d{1,3}(?:[,.]\s*\d{3})+|\d+)\s*원?""")
+private val misreadWonOnTotal = Regex("""(\d{1,3}(?:[,.]\s*\d{3})+)\h+1""")
 internal data class ReceiptFields(val merchant: String, val date: String, val amount: String, val hint: String?)
 
 internal fun extractReceipt(text: String): ReceiptFields {
     val lines = text.lines().map(String::trim).filter(String::isNotEmpty)
-    val amount = lines.mapIndexedNotNull { index, line ->
-        val label = total.find(line) ?: return@mapIndexedNotNull null
+    val totals = lines.mapIndexedNotNull { index, line ->
         if (excluded.containsMatchIn(line)) return@mapIndexedNotNull null
-        val value = line.substring(label.range.last + 1).trim().trimStart(':', '：', ' ').ifBlank {
-            lines.getOrNull(index + 1).orEmpty()
-        }.trim().trimStart('₩', ' ').trimEnd('원', ' ')
-        if (!Regex("""\d{1,3}(,\d{3})+|\d+""").matches(value)) return@mapIndexedNotNull null
-        value.replace(",", "").toLongOrNull()?.takeIf { it > 0 }
-    }.distinct().singleOrNull()
-    val date = datePattern.find(text)?.groupValues?.drop(1)?.map(String::toInt)?.let {
-        runCatching { LocalDateTime.of(it[0], it[1], it[2], it[3], it[4]).format(dateFormat) }.getOrNull()
+        val explicit = finalTotal.find(line)
+        val label = explicit ?: total.find(line) ?: return@mapIndexedNotNull null
+        val tail = line.substring(label.range.last + 1).trim().trimStart(':', '：', ' ')
+        val printed = tail.ifBlank { lines.getOrNull(index + 1).orEmpty() }
+        val digits = receiptAmount.matchEntire(printed)?.groupValues?.get(1)
+            ?: explicit?.let { misreadWonOnTotal.matchEntire(printed)?.groupValues?.get(1) }
+            ?: return@mapIndexedNotNull null
+        val value = digits.filter(Char::isDigit).toLongOrNull()?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
+        (if (explicit != null) 2 else 1) to value
     }
+    val strongestTotal = totals.maxOfOrNull { it.first }
+    val amount = totals.filter { it.first == strongestTotal }
+        .map { it.second }.distinct().singleOrNull()
+    val dates = lines.mapNotNull { line ->
+        val match = datePattern.find(line) ?: return@mapNotNull null
+        val (year, month, day, meridiem, hour, minute) = match.destructured
+        val clock = hour.toInt()
+        if (meridiem.isNotEmpty() && clock !in 1..12) return@mapNotNull null
+        val hours = when (meridiem) {
+            "오전" -> clock % 12
+            "오후" -> clock % 12 + 12
+            else -> clock
+        }
+        val date = runCatching {
+            LocalDateTime.of(
+                year.toInt(), month.replace('O', '0').toInt(), day.replace('O', '0').toInt(), hours, minute.toInt(),
+            ).format(dateFormat)
+        }.getOrNull() ?: return@mapNotNull null
+        val priority = when {
+            Regex("""결제\s*일시|승인\s*일시|거래\s*일시""").containsMatchIn(line) -> 3
+            Regex("""주문\s*일시""").containsMatchIn(line) -> 2
+            Regex("""출력\s*일시|발행\s*일시""").containsMatchIn(line) -> 0
+            else -> 1
+        }
+        priority to date
+    }
+    val strongestDate = dates.maxOfOrNull { it.first }
+    val date = dates.filter { it.first > 0 && it.first == strongestDate }
+        .map { it.second }.distinct().singleOrNull()
     val merchant = lines.firstOrNull {
         it.any(Char::isLetter) && !excluded.containsMatchIn(it) && !total.containsMatchIn(it) &&
             !nonMerchant.containsMatchIn(it)
@@ -78,12 +119,91 @@ internal fun extractReceipt(text: String): ReceiptFields {
 private suspend fun recognize(context: android.content.Context, uri: Uri): ReceiptFields {
     val image = withContext(Dispatchers.IO) { InputImage.fromFilePath(context, uri) }
     val recognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
-    return suspendCancellableCoroutine { result ->
-        recognizer.process(image)
-            .addOnSuccessListener { result.resume(extractReceipt(it.text)) }
-            .addOnFailureListener { result.resumeWithException(it) }
-            .addOnCompleteListener { recognizer.close() }
+    return try {
+        val initial = extractLayout(recognizer.process(image).await())
+        if (initial.date.isNotEmpty() && initial.amount.isNotEmpty()) return initial
+        val bitmap = withContext(Dispatchers.IO) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 4096) sample *= 2
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+            }
+        } ?: return initial
+        var best = initial
+        var bestAngle = 0f
+        for (angle in listOf(90f, 270f, 180f)) {
+            val rotated = withContext(Dispatchers.Default) { rotateReceipt(bitmap, angle) }
+            val task = recognizer.process(InputImage.fromBitmap(rotated, 0))
+            task.addOnCompleteListener { rotated.recycle() }
+            val fields = extractLayout(task.await())
+            if (fields.date.isNotEmpty() && fields.amount.isNotEmpty()) return fields
+            if (receiptScore(fields) > receiptScore(best)) {
+                best = fields
+                bestAngle = angle
+            }
+        }
+        val enhanced = withContext(Dispatchers.Default) {
+            val rotated = if (bestAngle == 0f) bitmap else rotateReceipt(bitmap, bestAngle)
+            val result = Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
+            val grayscale = ColorMatrix().apply { setSaturation(0f) }
+            val contrast = ColorMatrix(floatArrayOf(
+                1.5f, 0f, 0f, 0f, -64f,
+                0f, 1.5f, 0f, 0f, -64f,
+                0f, 0f, 1.5f, 0f, -64f,
+                0f, 0f, 0f, 1f, 0f,
+            ))
+            grayscale.postConcat(contrast)
+            Canvas(result).drawBitmap(rotated, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(grayscale) })
+            if (rotated !== bitmap) rotated.recycle()
+            result
+        }
+        bitmap.recycle()
+        val task = recognizer.process(InputImage.fromBitmap(enhanced, 0))
+        task.addOnCompleteListener { enhanced.recycle() }
+        val fields = extractLayout(task.await())
+        if (receiptScore(fields) > receiptScore(best)) fields else best
+    } finally {
+        recognizer.close()
     }
+}
+
+private fun rotateReceipt(bitmap: Bitmap, angle: Float) = Bitmap.createBitmap(
+    bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(angle) }, true,
+)
+
+private fun receiptScore(fields: ReceiptFields) =
+    listOf(fields.date, fields.amount).count(String::isNotEmpty) * 2 + if (fields.merchant.isEmpty()) 0 else 1
+
+private fun extractLayout(text: RecognizedText): ReceiptFields {
+    val plain = extractReceipt(text.text)
+    val lines = text.textBlocks.flatMap { it.lines }.filter { it.boundingBox != null }
+    val slopes = lines.mapNotNull { line ->
+        val corners = line.cornerPoints ?: return@mapNotNull null
+        val width = corners[1].x - corners[0].x
+        if (width < 35) null else ((corners[1].y - corners[0].y).toDouble() / width)
+            .takeIf { kotlin.math.abs(it) <= 0.6 }
+    }.sorted()
+    val slope = slopes.getOrNull(slopes.size / 2) ?: 0.0
+    fun rowPosition(line: RecognizedText.Line): Double {
+        val box = line.boundingBox!!
+        return box.centerY() - box.centerX() * slope
+    }
+    val rows = mutableListOf<MutableList<RecognizedText.Line>>()
+    for (line in lines.sortedBy(::rowPosition)) {
+        val box = line.boundingBox!!
+        val row = rows.lastOrNull()
+        if (row != null &&
+            kotlin.math.abs(rowPosition(line) - rowPosition(row.first())) <=
+            minOf(box.height(), row.first().boundingBox!!.height()) / 2.0
+        ) row += line
+        else rows += mutableListOf(line)
+    }
+    val aligned = extractReceipt(rows.joinToString("\n") { row ->
+        row.sortedBy { it.boundingBox!!.left }.joinToString(" ") { it.text }
+    })
+    return if (receiptScore(aligned) > receiptScore(plain)) aligned else plain
 }
 
 @Composable

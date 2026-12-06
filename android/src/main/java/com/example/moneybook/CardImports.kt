@@ -38,13 +38,36 @@ private fun amount(text: String): Long? = text.trim().removeSuffix("원").trim()
     ?.replace(",", "")?.toLongOrNull()?.takeIf { it > 0 }
 private fun key(value: String) = UUID.nameUUIDFromBytes(value.toByteArray(Charsets.UTF_8)).toString()
 
+private val approvedAlert = Regex("""승인(?!\h*번호)""")
+private val rejectedAlert = Regex("""취소|거절|해외|승인\s*실패|미승인|승인\s*예정""")
+private val trailingAlertDetails = Regex("""\h*(?:누적(?:\h*(?:액|금액|이용금액))?|잔액|한도|결제예정)\h*[:：]?\h*(?=[0-9₩]|$).*""")
+private val cardWon = Regex("""(?<![\d.,-])([0-9][0-9,]*)\s*원""")
+private val alertDate = Regex("""(?<!\d)(?:(\d{4})[-./])?(\d{1,2})[-./](\d{1,2})\s+(\d{1,2}):(\d{2})(?!\d)""")
+private val labelledMerchant = Regex("""(?m)^\h*(?:가맹점(?:명)?|이용\s*가맹점|이용처)(?:\h*[:：]\h*|\h+)([^\r\n]+)""")
+
 internal fun parseCardNotification(identity: String, text: String, postedAt: Long): ImportRow? {
-    if (!text.contains("승인") || Regex("취소|거절|해외|누적.{0,4}승인").containsMatchIn(text)) return null
-    val line = Regex("""(?m)^\s*가맹점\s*[:：]?\s*([^\r\n]+)""").find(text)?.groupValues?.get(1)?.trim()
-        ?.take(100)?.takeIf(String::isNotBlank) ?: return null
-    val won = Regex("""승인\s*[:：]?\s*([0-9,]+)\s*원""").find(text)?.groupValues?.get(1)?.let(::amount) ?: return null
-    val date = Instant.ofEpochMilli(postedAt).atZone(importZone).format(importFormat)
-    return ImportRow(key("CARD_ALERT:$identity:$postedAt"), "CARD_ALERT", line, date, won)
+    if (!approvedAlert.containsMatchIn(text) || rejectedAlert.containsMatchIn(text)) return null
+    val transaction = trailingAlertDetails.replace(text, "")
+    val amounts = cardWon.findAll(transaction).toList()
+    val amountMatch = amounts.firstOrNull() ?: return null
+    val won = amounts.map { amount(it.groupValues[1]) }.distinct().singleOrNull() ?: return null
+    val posted = Instant.ofEpochMilli(postedAt).atZone(importZone).toLocalDateTime()
+    val time = alertDate.find(transaction)
+    val occurredAt = if (time == null) posted else {
+        val (year, month, day, hour, minute) = time.destructured
+        runCatching {
+            val explicitYear = year.toIntOrNull()
+            val candidate = LocalDateTime.of(explicitYear ?: posted.year, month.toInt(), day.toInt(), hour.toInt(), minute.toInt())
+            if (explicitYear == null && candidate.isAfter(posted.plusDays(1))) candidate.minusYears(1) else candidate
+        }.getOrNull() ?: return null
+    }
+    val merchant = labelledMerchant.find(transaction)?.groupValues?.get(1)?.trim()
+        ?: time?.takeIf { it.range.first > amountMatch.range.last }?.let {
+            transaction.substring(it.range.last + 1).trimStart(' ', '\r', '\n', ',').lineSequence().firstOrNull()
+                ?.replace(Regex("""\h+정상\h*승인\h*,?\h*$"""), "")?.trim()
+        }
+    if (merchant.isNullOrBlank() || merchant.length > 100 || merchant.none(Char::isLetter)) return null
+    return ImportRow(key("CARD_ALERT:$identity:$postedAt"), "CARD_ALERT", merchant, occurredAt.format(importFormat), won)
 }
 
 internal fun parseCardCsv(csv: String): CardFile {
@@ -172,7 +195,8 @@ class CardAlertListener : NotificationListenerService() {
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val extras = sbn.notification.extras
         val text = listOfNotNull(extras.getCharSequence(Notification.EXTRA_TITLE),
-            extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT)).joinToString("\n")
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
+            .map(CharSequence::toString).distinct().joinToString("\n")
         parseCardNotification(sbn.key, text, sbn.postTime)?.let { CardInbox.add(this, ledger, it) }
     }
 }
