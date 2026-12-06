@@ -9,6 +9,8 @@ spring:
   flyway:
     enabled: false
 app:
+  recurring:
+    enabled: false
   jwt-secret: test-secret-key-that-is-long-enough-for-hmac-sha
   access-token-minutes: 60
 

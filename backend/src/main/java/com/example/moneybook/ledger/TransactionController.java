@@ -51,6 +51,10 @@ import org.springframework.web.server.ResponseStatusException;
  @Transactional
  public MoneyTransaction add(@PathVariable Long ledger, @Valid @RequestBody Request r, Authentication a) {
   access.lock(ledger,a);
+  return addToLockedLedger(ledger, r);
+ }
+
+ MoneyTransaction addToLockedLedger(Long ledger, Request r) {
   var transaction = new MoneyTransaction(ledger,r.type(),r.amount(),r.occurredAt(),r.categoryId(),r.paymentMethodId(),r.merchant(),r.memo());
   updateStandard(transaction, r);
   return txs.save(transaction);

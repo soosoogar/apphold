@@ -37,6 +37,17 @@ class MoneybookViewModel:ViewModel(){
  }
  private fun ledgerId() = checkNotNull(state.auth).ledgerId
  suspend fun transactionDetail(id: Long) = api.transactionDetail(id)
+ internal suspend fun budgets(month: String) = api.budgets(ledgerId(), month)
+ internal suspend fun saveBudget(month: String, budget: BudgetRequest) = api.saveBudget(ledgerId(), month, budget)
+ internal suspend fun analytics(month: String, months: Int) = api.analytics(ledgerId(), month, months)
+ internal suspend fun recurring() = api.recurring(ledgerId())
+ internal suspend fun addRecurring(rule: RecurringRequest) = api.addRecurring(ledgerId(), rule)
+ internal suspend fun recurringState(rule: RecurringRule, active: Boolean) =
+     api.recurringState(ledgerId(), rule.id, mapOf("active" to active))
+ internal suspend fun confirmRecurring(rule: RecurringRule) {
+     api.confirmRecurring(ledgerId(), rule.id, mapOf("date" to rule.nextDate))
+     refresh()
+ }
  suspend fun calendar(month: String) = api.calendar(ledgerId(), month)
  internal suspend fun browse(filters: BrowseFilters, page: Int) = api.searchTransactions(
      ledgerId(), filters.from, filters.to, filters.keyword, filters.type,
@@ -79,7 +90,9 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var paymentEdit by remember { mutableStateOf<PaymentMethod?>(null) }
     var categoryEdit by remember { mutableStateOf<Category?>(null) }
     var browsing by remember { mutableStateOf<String?>(null) }
-    if (browsing != null) {
+    if (browsing == "planning") {
+        PlanningScreen(s, vm) { browsing = null; vm.refresh() }
+    } else if (browsing != null) {
         TransactionBrowse(s, vm, browsing == "calendar", { browsing = null }) { transaction = it }
     } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
         Text("${s.auth?.nickname}님의 가계부", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -102,6 +115,7 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ browsing = "calendar" }) { Text("캘린더") }
             OutlinedButton({ browsing = "search" }) { Text("거래 검색") }
+            OutlinedButton({ browsing = "planning" }) { Text("예산·통계") }
         }
         Text("최근 내역", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

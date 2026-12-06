@@ -87,7 +87,7 @@ internal fun PaymentEditor(payments: List<PaymentMethod>, payment: PaymentMethod
 }
 
 @Composable
-private fun SettingsEditor(title: String, valid: Boolean, close: () -> Unit, save: suspend () -> Unit,
+internal fun SettingsEditor(title: String, valid: Boolean, close: () -> Unit, save: suspend () -> Unit,
                            fields: @Composable (Boolean) -> Unit) {
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }

@@ -40,6 +40,20 @@ data class TransferRequest(
 data class TransferEdit(val transfer: TransferRequest, val version: Long)
 
 interface MoneybookApi {
+ @GET("api/v1/ledgers/{id}/budgets/{month}/status")
+ suspend fun budgets(@Path("id") id: Long, @Path("month") month: String): List<BudgetStatus>
+ @PUT("api/v1/ledgers/{id}/budgets/{month}")
+ suspend fun saveBudget(@Path("id") id: Long, @Path("month") month: String, @Body request: BudgetRequest): Unit
+ @GET("api/v1/ledgers/{id}/analytics")
+ suspend fun analytics(@Path("id") id: Long, @Query("month") month: String, @Query("months") months: Int): SpendingReport
+ @GET("api/v1/ledgers/{id}/recurring-rules")
+ suspend fun recurring(@Path("id") id: Long): List<RecurringRule>
+ @POST("api/v1/ledgers/{id}/recurring-rules")
+ suspend fun addRecurring(@Path("id") id: Long, @Body request: RecurringRequest): Unit
+ @PATCH("api/v1/ledgers/{id}/recurring-rules/{rule}")
+ suspend fun recurringState(@Path("id") id: Long, @Path("rule") rule: Long, @Body body: Map<String, Boolean>): Unit
+ @POST("api/v1/ledgers/{id}/recurring-rules/{rule}/confirm")
+ suspend fun confirmRecurring(@Path("id") id: Long, @Path("rule") rule: Long, @Body body: Map<String, String>): Unit
  @GET("api/v1/ledgers/{id}/calendar")
  suspend fun calendar(@Path("id") id: Long, @Query("month") month: String): List<DailyTotals>
  @GET("api/v1/ledgers/{id}/transactions/search")
