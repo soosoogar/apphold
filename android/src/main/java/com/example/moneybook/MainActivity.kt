@@ -127,6 +127,7 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             OutlinedButton({ browsing = "search" }) { Text("거래 검색") }
             OutlinedButton({ browsing = "planning" }) { Text("예산·통계") }
         }
+        OutlinedButton({ dialog = "imports" }) { Text("카드 거래 가져오기") }
         Text("최근 내역", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (s.transactions.isEmpty()) {
@@ -166,6 +167,7 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     }
     when (dialog) {
         "receipt" -> ReceiptScreen(s, vm) { dialog = null }
+        "imports" -> CardImportScreen(s, vm) { dialog = null }
         "payments" -> PaymentBalances(s.payments, { dialog = null }, { paymentEdit = null; dialog = "payment" }) {
             paymentEdit = it
             dialog = "payment"

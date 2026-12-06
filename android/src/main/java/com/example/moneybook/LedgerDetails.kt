@@ -98,12 +98,13 @@ internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> U
                         data.categoryName?.let { Text("카테고리 · $it") }
                         transaction.memo?.takeIf(String::isNotBlank)?.let { Text("메모 · $it") }
                         HorizontalDivider()
-                        Text("연결된 영수증 ${data.receipts.size}건", style = MaterialTheme.typography.titleMedium)
-                        if (data.receipts.isEmpty()) Text("연결된 영수증이 없습니다.")
+                        Text("연결된 자료 ${data.receipts.size}건", style = MaterialTheme.typography.titleMedium)
+                        if (data.receipts.isEmpty()) Text("연결된 자료가 없습니다.")
                         data.receipts.forEach { receipt ->
                             OutlinedCard(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(receipt.merchant ?: "가맹점 미입력", style = MaterialTheme.typography.titleSmall)
+                                    Text(when (receipt.source) { "CARD_ALERT" -> "카드 승인 알림"; "CSV_IMPORT" -> "CSV 명세서"; else -> "영수증" })
                                     Text("결제금액 · ${won(receipt.amount)}")
                                     Text("결제 일시 · ${localTime(receipt.occurredAt)}")
                                 }

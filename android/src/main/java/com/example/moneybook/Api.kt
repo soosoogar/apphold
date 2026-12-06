@@ -18,7 +18,7 @@ data class MoneyTx(
 data class Summary(val income:Long,val expense:Long,val balance:Long)
 data class DailyTotals(val date: String, val income: Long, val expense: Long, val transfers: Int, val count: Int)
 data class TransactionPage(val items: List<MoneyTx>, val page: Int, val total: Long, val hasNext: Boolean)
-data class LinkedReceipt(val id: Long, val merchant: String?, val amount: Long, val occurredAt: String)
+data class LinkedReceipt(val id: Long, val merchant: String?, val amount: Long, val occurredAt: String, val source: String?)
 data class TransactionDetail(
     val transaction: MoneyTx,
     val paymentName: String?,

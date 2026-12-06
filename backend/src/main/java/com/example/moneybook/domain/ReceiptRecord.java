@@ -19,6 +19,8 @@ public class ReceiptRecord {
     public long amount;
     @Column(nullable = false)
     public OffsetDateTime occurredAt;
+    @Column(nullable = false)
+    public String source = "RECEIPT";
 
     protected ReceiptRecord() {}
 

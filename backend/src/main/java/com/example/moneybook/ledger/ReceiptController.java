@@ -35,7 +35,8 @@ public class ReceiptController {
     public record Details(@Positive long amount, @NotNull OffsetDateTime occurredAt,
                           @Size(max = 100) String merchant, Long paymentMethodId) {}
     public record Confirm(@NotNull UUID clientId, @NotNull @Valid Details details,
-                          Long categoryId, Long existingTransactionId) {}
+                          Long categoryId, Long existingTransactionId, Source source) {}
+    public enum Source { RECEIPT, CARD_ALERT, CSV_IMPORT }
     public record Candidate(Long id, long amount, OffsetDateTime occurredAt, String merchant,
                             String paymentName, int score) {}
 
@@ -72,6 +73,7 @@ public class ReceiptController {
         if (previous.isPresent()) return previous.get();
 
         var d = request.details();
+        var source = request.source() == null ? Source.RECEIPT : request.source();
         Long transactionId = request.existingTransactionId();
         if (transactionId == null) {
             if (d.paymentMethodId() == null || request.categoryId() == null) {
@@ -80,13 +82,15 @@ public class ReceiptController {
             var t = transactionController.add(ledger, new TransactionController.Request(
                     MoneyTransaction.Type.EXPENSE, d.amount(), d.occurredAt(), request.categoryId(),
                     d.paymentMethodId(), d.merchant(), null), auth);
-            t.source = "RECEIPT";
+            t.source = source.name();
             transactionId = t.id;
         } else if (findCandidates(ledger, d).stream().noneMatch(c -> c.id().equals(request.existingTransactionId()))) {
             throw new IllegalArgumentException("연결할 카드 거래를 다시 확인하세요.");
         }
-        return receipts.save(new ReceiptRecord(ledger, request.clientId(), transactionId,
-                d.merchant(), d.amount(), d.occurredAt()));
+        var record = new ReceiptRecord(ledger, request.clientId(), transactionId,
+                d.merchant(), d.amount(), d.occurredAt());
+        record.source = source.name();
+        return receipts.save(record);
     }
 
     private static String normalize(String value) {

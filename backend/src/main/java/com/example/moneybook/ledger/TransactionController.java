@@ -24,7 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
                                @NotNull OffsetDateTime occurredAt, @NotNull Long fromPaymentMethodId,
                                @NotNull Long toPaymentMethodId, @Size(max=500) String memo) {}
  public record TransferEdit(@NotNull @Valid TransferRequest transfer, @NotNull @PositiveOrZero Long version) {}
- public record ReceiptDetails(Long id, String merchant, long amount, OffsetDateTime occurredAt) {}
+ public record ReceiptDetails(Long id, String merchant, long amount, OffsetDateTime occurredAt, String source) {}
  public record Detail(MoneyTransaction transaction, String paymentName, String destinationPaymentName,
                       String debitAccountName, String categoryName,
                       List<ReceiptDetails> receipts) {}
@@ -42,7 +42,7 @@ import org.springframework.web.server.ResponseStatusException;
   var destination = transaction.destinationPaymentMethodId == null ? null :
       payments.findByIdAndLedgerId(transaction.destinationPaymentMethodId, transaction.ledgerId).map(p -> p.name).orElse(null);
   var linkedReceipts = receipts.findByLedgerIdAndTransactionIdOrderByIdAsc(transaction.ledgerId, id).stream()
-      .map(r -> new ReceiptDetails(r.id, r.merchant, r.amount, r.occurredAt)).toList();
+      .map(r -> new ReceiptDetails(r.id, r.merchant, r.amount, r.occurredAt, r.source)).toList();
   var debitAccount = transaction.debitAccountId == null ? null :
       payments.findByIdAndLedgerId(transaction.debitAccountId, transaction.ledgerId).map(p -> p.name).orElse(null);
   return new Detail(transaction, paymentName, destination, debitAccount, categoryName, linkedReceipts);
