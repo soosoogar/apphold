@@ -42,6 +42,10 @@ class MoneybookViewModel:ViewModel(){
  internal suspend fun analytics(month: String, months: Int) = api.analytics(ledgerId(), month, months)
  internal suspend fun recurring() = api.recurring(ledgerId())
  internal suspend fun addRecurring(rule: RecurringRequest) = api.addRecurring(ledgerId(), rule)
+ internal suspend fun editRecurring(id: Long, rule: RecurringRequest) = api.editRecurring(ledgerId(), id, rule)
+ internal suspend fun deleteRecurring(id: Long) = api.deleteRecurring(ledgerId(), id)
+ internal suspend fun alerts(after: Long) = api.alerts(ledgerId(), after)
+ internal suspend fun registerPush(token: String) = api.registerPush(ledgerId(), mapOf("token" to token))
  internal suspend fun recurringState(rule: RecurringRule, active: Boolean) =
      api.recurringState(ledgerId(), rule.id, mapOf("active" to active))
  internal suspend fun confirmRecurring(rule: RecurringRule) {
@@ -78,7 +82,13 @@ class MoneybookViewModel:ViewModel(){
 
 class MainActivity:ComponentActivity(){override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{MaterialTheme(colorScheme=lightColorScheme(primary=Color(0xFF276749),secondary=Color(0xFFE07A5F),background=Color(0xFFF5F7F4))){MoneybookApp()}}}}
 
-@Composable fun MoneybookApp(vm:MoneybookViewModel= viewModel()) { val s=vm.state; Surface(Modifier.fillMaxSize()){if(s.auth==null) LoginScreen(s.loading,s.error,vm::authenticate) else HomeScreen(s,vm)} }
+@Composable fun MoneybookApp(vm:MoneybookViewModel= viewModel()) {
+    val s = vm.state
+    s.auth?.let { ReceivePlanningAlerts(it.ledgerId, vm) }
+    Surface(Modifier.fillMaxSize()) {
+        if (s.auth == null) LoginScreen(s.loading, s.error, vm::authenticate) else HomeScreen(s, vm)
+    }
+}
 
 @Composable fun LoginScreen(loading:Boolean,error:String?,submit:(String,String,String,Boolean)->Unit){var email by remember{mutableStateOf("")};var password by remember{mutableStateOf("")};var nickname by remember{mutableStateOf("")};var signup by remember{mutableStateOf(false)};Column(Modifier.fillMaxSize().padding(28.dp),verticalArrangement=Arrangement.Center){Text("모아가계부",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary);Text("오늘의 돈 흐름을 가볍게 모아보세요",modifier=Modifier.padding(bottom=28.dp));OutlinedTextField(email,{email=it},label={Text("이메일")},modifier=Modifier.fillMaxWidth());OutlinedTextField(password,{password=it},label={Text("비밀번호 (8자 이상)")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth().padding(top=10.dp));if(signup)OutlinedTextField(nickname,{nickname=it},label={Text("닉네임")},modifier=Modifier.fillMaxWidth().padding(top=10.dp));error?.let{Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(top=10.dp))};Button({submit(email,password,nickname,signup)},enabled=!loading,modifier=Modifier.fillMaxWidth().padding(top=20.dp)){Text(if(signup)"계정 만들기" else "로그인")};TextButton({signup=!signup},modifier=Modifier.align(Alignment.CenterHorizontally)){Text(if(signup)"이미 계정이 있어요" else "처음이신가요? 회원가입")}}}
 

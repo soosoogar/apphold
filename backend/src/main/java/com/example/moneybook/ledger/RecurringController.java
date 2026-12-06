@@ -60,16 +60,7 @@ public class RecurringController {
     @Transactional
     public void add(@PathVariable Long ledger, @Valid @RequestBody Input input, Authentication auth) {
         access.lock(ledger, auth);
-        if (input.type() == MoneyTransaction.Type.TRANSFER ||
-                input.end() != null && input.end().isBefore(input.start())) {
-            throw new IllegalArgumentException("수입·지출 유형과 종료일을 확인하세요.");
-        }
-        categories.findByIdAndLedgerId(input.categoryId(), ledger)
-                .filter(c -> c.active && c.type.name().equals(input.type().name()))
-                .orElseThrow(() -> new IllegalArgumentException("거래 유형에 맞는 카테고리를 선택하세요."));
-        payments.findByIdAndLedgerId(input.paymentId(), ledger)
-                .filter(p -> p.active && (p.type != PaymentMethod.Type.DEBIT_CARD || p.linkedAccountId != null))
-                .orElseThrow(() -> new IllegalArgumentException("사용 가능한 결제수단을 선택하세요."));
+        validate(ledger, input);
         jdbc.update("""
                 insert into recurring_rules
                 (ledger_id,transaction_type,amount,category_id,payment_id,title,cadence,interval_days,
@@ -88,6 +79,47 @@ public class RecurringController {
             throw new IllegalArgumentException("종료된 반복 거래입니다.");
         }
         jdbc.update("update recurring_rules set active=? where id=? and ledger_id=?", state.active(), id, ledger);
+    }
+
+    private void validate(Long ledger, Input input) {
+        if (input.type() == MoneyTransaction.Type.TRANSFER ||
+                input.end() != null && input.end().isBefore(input.start())) {
+            throw new IllegalArgumentException("수입·지출 유형과 종료일을 확인하세요.");
+        }
+        categories.findByIdAndLedgerId(input.categoryId(), ledger)
+                .filter(c -> c.active && c.type.name().equals(input.type().name()))
+                .orElseThrow(() -> new IllegalArgumentException("거래 유형에 맞는 카테고리를 선택하세요."));
+        payments.findByIdAndLedgerId(input.paymentId(), ledger)
+                .filter(p -> p.active && (p.type != PaymentMethod.Type.DEBIT_CARD || p.linkedAccountId != null))
+                .orElseThrow(() -> new IllegalArgumentException("사용 가능한 결제수단을 선택하세요."));
+    }
+
+    @PutMapping("/{id}")
+    @Transactional
+    public void edit(@PathVariable Long ledger, @PathVariable Long id, @Valid @RequestBody Input input, Authentication auth) {
+        access.lock(ledger, auth);
+        var previous = execution.rule(ledger, id);
+        validate(ledger, input);
+        boolean generated = Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists(select 1 from recurring_occurrences where rule_id=?)", Boolean.class, id));
+        if (generated && !previous.anchor().equals(input.start())) {
+            throw new IllegalArgumentException("이미 등록된 회차가 있는 규칙의 시작일은 변경할 수 없습니다.");
+        }
+        var next = generated ? previous.nextDate() : input.start();
+        boolean active = previous.active() && (input.end() == null || !next.isAfter(input.end()));
+        jdbc.update("""
+                update recurring_rules set transaction_type=?,amount=?,category_id=?,payment_id=?,title=?,
+                cadence=?,interval_days=?,anchor_date=?,next_date=?,end_date=?,mode=?,active=? where id=?
+                """, input.type().name(),input.amount(),input.categoryId(),input.paymentId(),input.title().trim(),
+                input.cadence().name(),input.intervalDays(),input.start(),next,input.end(),input.mode().name(),active,id);
+    }
+
+    @DeleteMapping("/{id}")
+    @Transactional
+    public void delete(@PathVariable Long ledger, @PathVariable Long id, Authentication auth) {
+        access.lock(ledger, auth);
+        jdbc.update("update recurring_rules set active=false,deleted_at=current_timestamp where id=? and ledger_id=? and deleted_at is null",
+                id, ledger);
     }
 
     @PostMapping("/{id}/confirm")
@@ -110,12 +142,12 @@ class RecurringExecution {
     }
 
     List<RecurringController.Rule> rules(Long ledger) {
-        return jdbc.query("select * from recurring_rules where ledger_id=? order by active desc,next_date,id",
+        return jdbc.query("select * from recurring_rules where ledger_id=? and deleted_at is null order by active desc,next_date,id",
                 RecurringExecution::map, ledger);
     }
 
     RecurringController.Rule rule(Long ledger, Long id) {
-        return jdbc.query("select * from recurring_rules where ledger_id=? and id=?", RecurringExecution::map, ledger, id)
+        return jdbc.query("select * from recurring_rules where ledger_id=? and id=? and deleted_at is null", RecurringExecution::map, ledger, id)
                 .stream().findFirst().orElseThrow(() -> new NoSuchElementException("반복 규칙을 찾을 수 없습니다."));
     }
 

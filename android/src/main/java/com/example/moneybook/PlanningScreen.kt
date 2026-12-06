@@ -24,7 +24,8 @@ data class MonthlySpending(val month: String, val amount: Long)
 data class SpendingReport(val total: Long, val previous: Long, val categories: List<CategorySpending>,
                           val trend: List<MonthlySpending>, val weekdays: List<Long>, val hours: List<Long>)
 data class RecurringRule(val id: Long, val type: String, val amount: Long, val title: String, val cadence: String,
-                         val intervalDays: Int, val nextDate: String, val end: String?, val mode: String, val active: Boolean)
+                         val intervalDays: Int, val nextDate: String, val end: String?, val mode: String, val active: Boolean,
+                         val categoryId: Long, val paymentId: Long, val anchor: String)
 data class RecurringRequest(val type: String, val amount: Long, val categoryId: Long, val paymentId: Long,
                             val title: String, val cadence: String, val intervalDays: Int,
                             val start: String, val end: String?, val mode: String)
@@ -50,6 +51,8 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
     var error by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<BudgetStatus?>(null) }
+    var editingRule by remember { mutableStateOf<RecurringRule?>(null) }
+    var removing by remember { mutableStateOf<RecurringRule?>(null) }
     LaunchedEffect(tab, month, months, revision) {
         loading = true
         error = null
@@ -86,6 +89,7 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(close) { Text("뒤로") }
             Text("가계부 계획", style = MaterialTheme.typography.headlineSmall)
+            PlanningNotificationPermission()
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("예산", "지출 통계", "반복 거래").forEachIndexed { index, name ->
@@ -138,7 +142,7 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
                 }
                 else -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button({ adding = true }) { Text("반복 거래 추가") }
+                        Button({ editingRule = null; adding = true }) { Text("반복 거래 추가") }
                         TextButton({ revision++ }) { Text("새로고침") }
                     }
                     if (rules.isEmpty()) Text("등록한 반복 거래가 없습니다.")
@@ -160,6 +164,10 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
                                         Text(if (rule.active) "일시정지" else "재개")
                                     }
                                 }
+                                Row {
+                                    TextButton({ editingRule = rule; adding = true }, enabled = !acting) { Text("편집") }
+                                    TextButton({ removing = rule }, enabled = !acting) { Text("삭제") }
+                                }
                             }
                         }
                     }
@@ -171,9 +179,21 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
         vm.saveBudget(month.toString(), it)
         revision++
     }
-    if (adding && tab == 2) RecurringForm(state, { adding = false }) {
-        vm.addRecurring(it)
+    if (adding && tab == 2) RecurringForm(state, editingRule, { adding = false }) {
+        val rule = editingRule
+        if (rule == null) vm.addRecurring(it) else vm.editRecurring(rule.id, it)
         revision++
+    }
+    removing?.let { rule ->
+        AlertDialog(onDismissRequest = { removing = null },
+            title = { Text("반복 규칙 삭제") },
+            text = { Text("${rule.title}의 이후 반복을 중단합니다. 이미 등록된 거래는 유지됩니다.") },
+            confirmButton = {
+                TextButton({
+                    removing = null
+                    action { vm.deleteRecurring(rule.id) }
+                }) { Text("규칙 삭제") }
+            }, dismissButton = { TextButton({ removing = null }) { Text("취소") } })
     }
 }
 
@@ -235,17 +255,17 @@ private fun BudgetForm(state: UiState, existing: BudgetStatus?, close: () -> Uni
 }
 
 @Composable
-private fun RecurringForm(state: UiState, close: () -> Unit, save: suspend (RecurringRequest) -> Unit) {
-    var title by remember { mutableStateOf("") }
-    var amount by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("EXPENSE") }
-    var category by remember { mutableStateOf<String?>(null) }
-    var payment by remember { mutableStateOf<String?>(null) }
-    var cadence by remember { mutableStateOf("MONTHLY") }
-    var interval by remember { mutableStateOf("7") }
-    var mode by remember { mutableStateOf("CONFIRM") }
-    var start by remember { mutableStateOf(LocalDate.now(planningZone).toString()) }
-    var end by remember { mutableStateOf("") }
+private fun RecurringForm(state: UiState, existing: RecurringRule?, close: () -> Unit, save: suspend (RecurringRequest) -> Unit) {
+    var title by remember { mutableStateOf(existing?.title.orEmpty()) }
+    var amount by remember { mutableStateOf(existing?.amount?.toString().orEmpty()) }
+    var type by remember { mutableStateOf(existing?.type ?: "EXPENSE") }
+    var category by remember { mutableStateOf(existing?.categoryId?.toString()) }
+    var payment by remember { mutableStateOf(existing?.paymentId?.toString()) }
+    var cadence by remember { mutableStateOf(existing?.cadence ?: "MONTHLY") }
+    var interval by remember { mutableStateOf(existing?.intervalDays?.toString() ?: "7") }
+    var mode by remember { mutableStateOf(existing?.mode ?: "CONFIRM") }
+    var start by remember { mutableStateOf(existing?.anchor ?: LocalDate.now(planningZone).toString()) }
+    var end by remember { mutableStateOf(existing?.end.orEmpty()) }
     val categories = state.categories.filter { it.type == type }.associate { it.id.toString() to it.name }
     val payments = state.payments.filter { it.type != "DEBIT_CARD" || it.linkedAccountId != null }
         .associate { it.id.toString() to it.name }
@@ -255,7 +275,7 @@ private fun RecurringForm(state: UiState, close: () -> Unit, save: suspend (Recu
     val last = runCatching { LocalDate.parse(end) }.getOrNull()
     val valid = title.isNotBlank() && value != null && days != null && category in categories && payment in payments &&
         first != null && (end.isBlank() || last != null && last >= first)
-    SettingsEditor("반복 거래 등록", valid, close, save = {
+    SettingsEditor(if (existing == null) "반복 거래 등록" else "반복 규칙 편집", valid, close, save = {
         save(RecurringRequest(type, checkNotNull(value), checkNotNull(category).toLong(), checkNotNull(payment).toLong(),
             title.trim(), cadence, checkNotNull(days), checkNotNull(first).toString(), last?.toString(), mode))
     }) { enabled ->
@@ -272,7 +292,7 @@ private fun RecurringForm(state: UiState, close: () -> Unit, save: suspend (Recu
         if (cadence == "CUSTOM") OutlinedTextField(interval, { interval = it.take(3) },
             label = { Text("간격 (1~366일)") }, singleLine = true, enabled = enabled)
         OutlinedTextField(start, { start = it.take(10) }, label = { Text("시작일 (YYYY-MM-DD)") },
-            singleLine = true, enabled = enabled)
+            singleLine = true, enabled = enabled && (existing == null || existing.nextDate == existing.anchor))
         OutlinedTextField(end, { end = it.take(10) }, label = { Text("종료일 (선택)") },
             singleLine = true, enabled = enabled)
     }

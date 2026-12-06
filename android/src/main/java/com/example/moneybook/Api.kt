@@ -40,6 +40,14 @@ data class TransferRequest(
 data class TransferEdit(val transfer: TransferRequest, val version: Long)
 
 interface MoneybookApi {
+ @PUT("api/v1/ledgers/{id}/recurring-rules/{rule}")
+ suspend fun editRecurring(@Path("id") id: Long, @Path("rule") rule: Long, @Body request: RecurringRequest): Unit
+ @DELETE("api/v1/ledgers/{id}/recurring-rules/{rule}")
+ suspend fun deleteRecurring(@Path("id") id: Long, @Path("rule") rule: Long): Unit
+ @GET("api/v1/ledgers/{id}/alerts")
+ suspend fun alerts(@Path("id") id: Long, @Query("after") after: Long): List<PlanningAlert>
+ @PUT("api/v1/ledgers/{id}/alerts/device")
+ suspend fun registerPush(@Path("id") id: Long, @Body token: Map<String, String>): Unit
  @GET("api/v1/ledgers/{id}/budgets/{month}/status")
  suspend fun budgets(@Path("id") id: Long, @Path("month") month: String): List<BudgetStatus>
  @PUT("api/v1/ledgers/{id}/budgets/{month}")
