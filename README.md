@@ -72,3 +72,14 @@ mvn test
 - 앱의 **예산·통계 → 알림 허용**에서 수신을 허용합니다. Firebase 값 없이 빌드한 디버그 앱은 앱이 화면에 있을 때 로컬 백엔드에서 알림 이벤트를 조회합니다.
 
 PostgreSQL 연결 에뮬레이터에서 디버그 경로로 예산 경고와 반복 거래 예정 알림이 Android 알림창에 표시되는지 확인했습니다. 반복 규칙 편집·삭제 후에도 기존에 생성된 900원 거래는 유지됐습니다.
+
+#### 실제 FCM 백그라운드 검증
+
+2026-12-06 확인 기준으로 Google Play 서비스가 설치된 에뮬레이터와 PostgreSQL 백엔드는 실행 중입니다. Firebase Android 설정과 서버 ADC가 제공되면 실제 FCM 전송을 검증할 수 있습니다.
+
+1. Firebase 콘솔에서 `com.example.moneybook` Android 앱을 등록하고 Cloud Messaging API를 활성화합니다. 앱 설정의 `google-services.json`을 로컬에 내려받습니다. `mobilesdk_app_id`, `current_key`, `project_id`, `project_number`가 각각 `FCM_APP_ID`, `FCM_API_KEY`, `FCM_PROJECT_ID`, `FCM_SENDER_ID`에 해당합니다. 현재 빌드는 이 Gradle 속성으로 설정을 읽습니다.
+2. 같은 프로젝트에서 FCM 전송 권한이 있는 서버 ADC를 설정합니다. 서비스 계정 파일을 사용하는 경우 `GOOGLE_APPLICATION_CREDENTIALS`에 로컬 파일 경로를 지정하고, 프로젝트 ID를 서버에 전달합니다. 계정 키와 기기 등록 토큰은 저장소나 채팅에 남기지 않습니다.
+3. Firebase 설정을 포함해 APK를 빌드하고, PostgreSQL 백엔드에 로그인해 알림을 허용합니다. 서버의 `push_devices`에서 해당 원장의 기기 등록 여부를 확인합니다. 기존 이벤트를 재발송하지 않으므로 기기 등록 이후 새 테스트 이벤트를 만듭니다.
+4. 홈 버튼으로 앱을 백그라운드로 보냅니다. 테스트 원장에서 예산 경고 기준을 넘기고 한국 시간 기준 내일 실행될 반복 규칙을 만듭니다. 앱을 다시 열기 전에 알림창에 두 알림이 나타나는지 확인하고, PostgreSQL의 `planning_alerts`, `push_deliveries`와 대조합니다.
+
+[Firebase Android 시작 가이드](https://firebase.google.com/docs/cloud-messaging/android/get-started) · [FCM HTTP v1 서버 인증](https://firebase.google.com/docs/cloud-messaging/send/v1-api)
