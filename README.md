@@ -50,6 +50,14 @@ Spring Boot 백엔드와 Android 네이티브 앱으로 만드는 개인·공유
 - 홈의 **카드 거래 가져오기**에서 CSV를 선택합니다. 헤더는 `거래일시,가맹점,금액` 또는 `date,merchant,amount`를 사용할 수 있습니다. 예시 행은 `2026-12-07 10:30,테스트 가맹점,"5,500"`입니다. UTF-8·MS949, 파일당 1MB·500행까지 지원합니다.
 - 카드 알림은 카드 앱 패키지 이름을 지정하고 Android 설정에서 모아가계부의 알림 접근을 허용합니다. 별도 가맹점 줄이 있는 문구와 KB국민·신한 공개 예시의 한 줄 승인 형식(승인 금액, 일시불 또는 할부, 월/일 시각, 가맹점, 누적액)을 읽습니다. 날짜가 없는 가맹점 표기형 알림은 알림 수신 시각을 사용합니다. 가져온 건을 열어 결제수단과 카테고리를 선택하고 중복 후보를 확인한 뒤 저장합니다. [신한 공개 문구 예시](https://blog.gglab.app/tag/%ED%95%A8%EA%BB%98%EC%93%B0%EB%8A%94%EA%B0%80%EA%B3%84%EB%B6%80)
 
+### KB Pay·신한 SOL페이 실제 승인 푸시 검증
+
+2026-12-07 기준 PostgreSQL에 연결된 백엔드에서 기존 형식 재현 테스트 거래(5,500원, 7,100원)의 `CARD_ALERT` 출처를 다시 확인했습니다. 현재 Android API 36 에뮬레이터에서는 Play 스토어가 KB Pay를 기기 비호환으로 표시했고, 신한 SOL페이는 캐시 정리 후에도 공간 부족으로 설치가 중단됐습니다. 실제 카드사 푸시 수신과 저장은 검증 대기 상태입니다.
+
+1. Google Play에서 [KB Pay](https://play.google.com/store/apps/details?id=com.kbcard.cxh.appcard)와 [신한 SOL페이](https://play.google.com/store/apps/details?id=com.shcard.smartpay)를 설치할 수 있는 Android 기기를 준비합니다. 카드 명의자가 해당 앱에서 로그인과 본인 인증을 완료하고, 카드사용알림 수신 채널을 앱 푸시로 선택합니다. Android 앱 알림도 허용합니다. [KB국민카드 안내](https://mkbpay.kbcard.com/SVC/DVIEW/MSBMCXHIASVC0026?guide=a) · [신한카드 안내](https://www.shinhancard.com/pconts/html/benefit/event/1232173_2239.html)
+2. 카드 앱과 모아가계부를 같은 기기에서 실행합니다. PostgreSQL에 연결된 백엔드에 로그인하고 **카드 거래 가져오기**에서 알림 접근 권한을 허용합니다. 수집 앱은 한 번에 하나씩 지정합니다. KB Pay는 `com.kbcard.cxh.appcard`, 신한 SOL페이는 `com.shcard.smartpay`입니다. [앱 패키지 목록](https://developer.kcp.co.kr/code/app)
+3. 카드 명의자의 다음 정상 결제 후 Android에서 실제 발신 앱을 확인합니다. 모아가계부의 검토 화면에서 승인 일시·가맹점·금액을 대조하고, 결제수단·카테고리를 선택해 기존 거래 연결 또는 새 지출 저장을 완료합니다. 거래 상세에서 일시·금액과 `CARD_ALERT` 출처를 확인합니다. 검증 화면을 공유할 때는 카드번호와 이름을 가립니다.
+
 ## 해야 할 작업
 
 - 다양한 영수증에서 OCR 정확도 검증과 개선, 카드사 앱에서 직접 발송한 푸시 수신 검증과 추가 형식 지원.
