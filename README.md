@@ -38,7 +38,6 @@ Spring Boot 백엔드와 Android 네이티브 앱으로 만드는 개인·공유
 
 ## 해야 할 작업
 
-- Firebase 프로젝트가 있는 환경에서 실제 FCM 전송과 앱 백그라운드 수신 검증.
 - 다양한 실제 영수증 사진에 대한 OCR 검증, 카드 알림·파일 가져오기 연동.
 - 오프라인 동기화, 공유 가계부·정산·백업. 세부 순서는 개발 로드맵을 참고하세요.
 
@@ -75,7 +74,14 @@ PostgreSQL 연결 에뮬레이터에서 디버그 경로로 예산 경고와 반
 
 #### 실제 FCM 백그라운드 검증
 
-2026-12-06 확인 기준으로 Google Play 서비스가 설치된 에뮬레이터와 PostgreSQL 백엔드는 실행 중입니다. Firebase Android 설정과 서버 ADC가 제공되면 실제 FCM 전송을 검증할 수 있습니다.
+테스트용 Firebase 프로젝트와 PostgreSQL 16.15에 연결한 Android 에뮬레이터에서 FCM HTTP v1 전송과 백그라운드 수신을 확인했습니다. 홈 버튼으로 앱을 백그라운드에 보낸 뒤 테스트 원장에서 아래 두 알림을 발생시켰습니다.
+
+- 예산 경고: 월 예산 10,000원 중 8,500원을 사용해 경고 기준 80%를 넘겼습니다.
+- 반복 거래 예정: 한국 시간 기준 다음 날 실행될 반복 규칙을 등록했습니다.
+
+앱을 다시 열기 전에 Android 알림창에서 두 알림을 확인했고, PostgreSQL의 `push_deliveries`에서도 두 유형의 FCM 전송 성공 기록을 대조했습니다.
+
+재현 절차
 
 1. Firebase 콘솔에서 `com.example.moneybook` Android 앱을 등록하고 Cloud Messaging API를 활성화합니다. 앱 설정의 `google-services.json`을 로컬에 내려받습니다. `mobilesdk_app_id`, `current_key`, `project_id`, `project_number`가 각각 `FCM_APP_ID`, `FCM_API_KEY`, `FCM_PROJECT_ID`, `FCM_SENDER_ID`에 해당합니다. 현재 빌드는 이 Gradle 속성으로 설정을 읽습니다.
 2. 같은 프로젝트에서 FCM 전송 권한이 있는 서버 ADC를 설정합니다. 서비스 계정 파일을 사용하는 경우 `GOOGLE_APPLICATION_CREDENTIALS`에 로컬 파일 경로를 지정하고, 프로젝트 ID를 서버에 전달합니다. 계정 키와 기기 등록 토큰은 저장소나 채팅에 남기지 않습니다.
