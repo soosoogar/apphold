@@ -33,13 +33,69 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.util.UUID
+import java.io.IOException
 import kotlinx.coroutines.tasks.await
 
 data class ReceiptDetails(val amount: Long, val occurredAt: String, val merchant: String?, val paymentMethodId: Long?)
 data class ReceiptCandidate(val id: Long, val amount: Long, val occurredAt: String, val merchant: String?, val paymentName: String, val score: Int)
 data class ReceiptConfirm(val clientId: String, val details: ReceiptDetails, val categoryId: Long?,
-                          val existingTransactionId: Long?, val source: String = "RECEIPT")
+                          val existingTransactionId: Long?, val source: String = "RECEIPT",
+                          val checkBeforeCreate: Boolean = false)
 data class ReceiptResult(val transactionId: Long)
+
+@Composable
+internal fun QueuedReceiptReview(entry: PendingTransaction, vm: MoneybookViewModel, close: () -> Unit) {
+    val request = checkNotNull(entry.receipt)
+    var candidates by remember(entry.id) { mutableStateOf<List<ReceiptCandidate>?>(null) }
+    var error by remember(entry.id) { mutableStateOf<String?>(null) }
+    var retry by remember(entry.id) { mutableIntStateOf(0) }
+    LaunchedEffect(entry.id, retry) {
+        error = null
+        try {
+            candidates = vm.receiptCandidates(request.details)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "중복 후보를 조회하지 못했습니다."
+        }
+    }
+    fun resolve(existing: Long?) {
+        try {
+            vm.resolveReceipt(entry.id, existing)
+            close()
+        } catch (_: IOException) {
+            error = "선택을 기기에 저장하지 못했습니다."
+        }
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("영수증 중복 확인") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                Text("${entry.title} · ${won(entry.amount)}")
+                val matches = candidates
+                when {
+                    error != null -> {
+                        Text(checkNotNull(error))
+                        TextButton({ retry++ }) { Text("다시 시도") }
+                    }
+                    matches == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    matches.isEmpty() -> Text("현재 일치하는 카드 거래가 없습니다.")
+                    else -> matches.forEach { match ->
+                        TextButton({ resolve(match.id) }) {
+                            Text("${match.merchant ?: match.paymentName} · ${won(match.amount)}\n" +
+                                "${match.paymentName} · ${localTime(match.occurredAt)}")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button({ resolve(null) }, enabled = candidates != null && error == null) { Text("별도 지출로 저장") }
+        },
+        dismissButton = { TextButton(close) { Text("닫기") } },
+    )
+}
 
 internal val paymentTypes = mapOf("ACCOUNT" to "계좌", "CASH" to "현금 지갑", "DEBIT_CARD" to "체크카드", "CREDIT_CARD" to "신용카드")
 private val zone = ZoneId.of("Asia/Seoul")
@@ -298,11 +354,23 @@ internal fun ReceiptScreen(state: UiState, vm: MoneybookViewModel, imported: Imp
     val categories = state.categories.filter { it.type == "EXPENSE" }.associate { it.id.toString() to it.name }
     val payments = state.payments.filter { imported == null || it.type in setOf("CREDIT_CARD", "DEBIT_CARD") }
         .associate { it.id.toString() to (it.name + " · " + paymentTypes[it.type]) }
+    val offline = state.offline || state.needsLogin
+    val cardPayment = state.payments.any {
+        it.id.toString() == payment && it.type in setOf("CREDIT_CARD", "DEBIT_CARD")
+    }
     fun confirm(existing: Long?) {
         val confirmed = details ?: return
         runAction("저장에 실패했습니다. 입력값을 확인한 뒤 다시 시도하세요.") {
-            vm.confirmReceipt(ReceiptConfirm(clientId, confirmed, category?.toLongOrNull(), existing, imported?.source ?: "RECEIPT"))
-            stage = if (existing == null) "saved" else "linked"
+            val request = ReceiptConfirm(clientId, confirmed, category?.toLongOrNull(), existing,
+                imported?.source ?: "RECEIPT",
+                checkBeforeCreate = imported == null && existing == null && cardPayment && matches.isNullOrEmpty())
+            if (imported == null) {
+                vm.queueReceipt(request)
+                stage = "queued"
+            } else {
+                vm.confirmReceipt(request)
+                stage = if (existing == null) "saved" else "linked"
+            }
         }
     }
 
@@ -314,8 +382,12 @@ internal fun ReceiptScreen(state: UiState, vm: MoneybookViewModel, imported: Imp
                     "CARD_ALERT" -> "카드 알림 검토"
                     else -> "영수증 등록"
                 }, style = MaterialTheme.typography.headlineSmall)
-                if (stage == "saved" || stage == "linked") {
-                    Text(if (stage == "saved") "지출을 저장했습니다." else "기존 카드 거래에 자료를 연결했습니다.")
+                if (stage in setOf("saved", "linked", "queued")) {
+                    Text(when (stage) {
+                        "saved" -> "지출을 저장했습니다."
+                        "linked" -> "기존 카드 거래에 자료를 연결했습니다."
+                        else -> "영수증을 기기에 저장했습니다. 연결되면 동기화합니다."
+                    })
                     Button(onClick = { onSaved(); dismiss() }) { Text("확인") }
                 } else {
                     if (imported == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -349,7 +421,7 @@ internal fun ReceiptScreen(state: UiState, vm: MoneybookViewModel, imported: Imp
                             ReceiptChoice("지출 카테고리 선택", category, categories) { category = it }
                             if (imported == null && state.payments.none { it.type == "CASH" }) {
                                 OutlinedTextField(walletName, { walletName = it.take(60) }, label = { Text("새 현금 지갑 이름") })
-                                TextButton(enabled = walletName.isNotBlank(), onClick = {
+                                TextButton(enabled = walletName.isNotBlank() && !offline, onClick = {
                                     runAction("현금 지갑을 등록하지 못했습니다.") {
                                         payment = vm.addCashWallet(walletName.trim()).id.toString()
                                         matches = null
@@ -357,11 +429,16 @@ internal fun ReceiptScreen(state: UiState, vm: MoneybookViewModel, imported: Imp
                                 }) { Text("현금 지갑 만들기") }
                             }
                         }
-                        Button(enabled = !busy && details != null, onClick = {
+                        Button(enabled = !busy && !offline && details != null, onClick = {
                             details?.let { confirmed ->
                                 runAction("중복 후보를 조회하지 못했습니다.") { matches = vm.receiptCandidates(confirmed) }
                             }
                         }) { Text("카드 거래 중복 확인") }
+                        if (offline && imported == null && matches == null) {
+                            if (cardPayment) Text("재연결하면 카드 거래 중복을 먼저 확인합니다.")
+                            Button(enabled = !busy && details != null && payment in payments && category in categories,
+                                onClick = { confirm(null) }) { Text("기기에 저장") }
+                        }
                         matches?.let { candidates ->
                             Text(if (candidates.isEmpty()) "일치하는 카드 거래가 없습니다." else "기존 카드 거래에 연결")
                             candidates.forEach { candidate ->

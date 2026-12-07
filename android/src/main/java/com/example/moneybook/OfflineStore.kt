@@ -15,7 +15,22 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-data class PendingTransaction(val id: String, val request: TxCreate, val failure: String? = null)
+data class PendingTransaction(
+    val id: String,
+    val request: TxCreate? = null,
+    val failure: String? = null,
+    val transfer: TransferRequest? = null,
+    val receipt: ReceiptConfirm? = null,
+    val receiptReview: Boolean = false,
+) {
+    val ready get() = failure == null && !receiptReview
+    val amount get() = transfer?.amount ?: receipt?.details?.amount ?: checkNotNull(request).amount
+    val title get() = when {
+        transfer != null -> transfer.memo ?: "이체"
+        receipt != null -> receipt.details.merchant ?: "영수증"
+        else -> request?.merchant ?: request?.memo ?: "수입·지출"
+    }
+}
 
 data class TransactionChange(
     val id: String,

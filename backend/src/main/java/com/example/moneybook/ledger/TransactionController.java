@@ -93,10 +93,17 @@ import org.springframework.web.server.ResponseStatusException;
 
  @PostMapping("/ledgers/{ledger}/transfers")
  @Transactional
- public MoneyTransaction transfer(@PathVariable Long ledger, @Valid @RequestBody TransferRequest request, Authentication auth) {
+ public MoneyTransaction transfer(@PathVariable Long ledger, @Valid @RequestBody TransferRequest request,
+                                  @RequestHeader(value = "Idempotency-Key", required = false) UUID clientId,
+                                  Authentication auth) {
   access.lock(ledger, auth);
+  if (clientId != null) {
+   var previous = txs.findByLedgerIdAndClientId(ledger, clientId);
+   if (previous.isPresent()) return previous.get();
+  }
   var transaction = new MoneyTransaction(ledger, MoneyTransaction.Type.TRANSFER, request.amount(),
       request.occurredAt(), null, request.fromPaymentMethodId(), null, request.memo());
+  transaction.clientId = clientId;
   updateTransfer(transaction, request);
   return txs.save(transaction);
  }

@@ -4,9 +4,11 @@ import com.example.moneybook.domain.*;
 import com.example.moneybook.repo.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 import java.text.Normalizer;
 import java.time.OffsetDateTime;
 import java.util.*;
@@ -35,7 +37,7 @@ public class ReceiptController {
     public record Details(@Positive long amount, @NotNull OffsetDateTime occurredAt,
                           @Size(max = 100) String merchant, Long paymentMethodId) {}
     public record Confirm(@NotNull UUID clientId, @NotNull @Valid Details details,
-                          Long categoryId, Long existingTransactionId, Source source) {}
+                          Long categoryId, Long existingTransactionId, Source source, boolean checkBeforeCreate) {}
     public enum Source { RECEIPT, CARD_ALERT, CSV_IMPORT }
     public record Candidate(Long id, long amount, OffsetDateTime occurredAt, String merchant,
                             String paymentName, int score) {}
@@ -78,6 +80,9 @@ public class ReceiptController {
         if (transactionId == null) {
             if (d.paymentMethodId() == null || request.categoryId() == null) {
                 throw new IllegalArgumentException("카테고리와 결제수단을 선택하세요.");
+            }
+            if (request.checkBeforeCreate() && !findCandidates(ledger, d).isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "기존 카드 거래를 확인하세요.");
             }
             var t = transactionController.addToLockedLedger(ledger, new TransactionController.Request(
                     MoneyTransaction.Type.EXPENSE, d.amount(), d.occurredAt(), request.categoryId(),

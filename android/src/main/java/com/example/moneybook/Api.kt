@@ -80,7 +80,8 @@ interface MoneybookApi {
  @DELETE("api/v1/transactions/{id}")
  suspend fun deleteTransaction(@Path("id") id: Long, @Query("version") version: Long): Unit
  @POST("api/v1/ledgers/{id}/transfers")
- suspend fun addTransfer(@Path("id") id: Long, @Body request: TransferRequest): MoneyTx
+ suspend fun addTransfer(@Path("id") id: Long, @Body request: TransferRequest,
+                         @Header("Idempotency-Key") clientId: String): MoneyTx
  @PATCH("api/v1/transfers/{id}")
  suspend fun editTransfer(@Path("id") id: Long, @Body request: TransferEdit,
                           @Header("Idempotency-Key") clientId: String): MoneyTx

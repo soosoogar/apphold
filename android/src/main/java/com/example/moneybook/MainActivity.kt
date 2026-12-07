@@ -79,7 +79,7 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
          while (true) {
              delay(10_000)
              if (state.auth != null &&
-                 (state.offline || cache.month != month() || cache.pending.any { it.failure == null } ||
+                 (state.offline || cache.month != month() || cache.pending.any { it.ready } ||
                      cache.changes.any { it.ready })) refresh()
          }
      }
@@ -148,19 +148,30 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
      if (!syncLock.tryLock()) return@launch
      state = state.copy(syncing = true)
      try {
-         for (entry in cache.pending.filter { it.failure == null }) {
+         for (entry in cache.pending.filter { it.ready }) {
              try {
-                 val saved = api.addTransaction(auth.ledgerId, entry.id, entry.request)
+                 val saved = when {
+                     entry.transfer != null -> api.addTransfer(auth.ledgerId, entry.transfer, entry.id)
+                     entry.receipt != null -> {
+                         api.confirmReceipt(auth.ledgerId, entry.receipt)
+                         null
+                     }
+                     else -> api.addTransaction(auth.ledgerId, entry.id, checkNotNull(entry.request))
+                 }
                  if (state.auth !== auth) return@launch
                  updateCache(auth, cache.copy(
                      pending = cache.pending.filterNot { it.id == entry.id },
-                     transactions = updatedRecent(saved.id, saved),
+                     transactions = if (saved != null) updatedRecent(saved.id, saved) else cache.transactions,
                  ))
              } catch (failure: HttpException) {
                  if (state.auth !== auth) return@launch
                  if (failure.code() !in listOf(400, 404, 409, 422)) throw failure
                  updateCache(auth, cache.copy(pending = cache.pending.map {
-                     if (it.id == entry.id) it.copy(failure = "카테고리·결제수단과 입력값을 확인하세요.") else it
+                     when {
+                         it.id != entry.id -> it
+                         failure.code() == 409 && entry.receipt?.checkBeforeCreate == true -> it.copy(receiptReview = true)
+                         else -> it.copy(failure = "카테고리·결제수단과 입력값을 확인하세요.")
+                     }
                  }))
              }
          }
@@ -305,12 +316,36 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
 
  suspend fun saveTransfer(transaction: MoneyTx?, request: TransferRequest) {
      if (transaction == null) {
-         api.addTransfer(ledgerId(), request)
-         refresh()
+         enqueueCreation(PendingTransaction(UUID.randomUUID().toString(), transfer = request))
      } else enqueueChange(TransactionChange(UUID.randomUUID().toString(), transaction, transfer = request))
  }
- suspend fun receiptCandidates(details: ReceiptDetails) = api.receiptCandidates(ledgerId(), details)
+ suspend fun receiptCandidates(details: ReceiptDetails): List<ReceiptCandidate> = try {
+     api.receiptCandidates(ledgerId(), details)
+ } catch (failure: IOException) {
+     state = state.copy(offline = true)
+     throw failure
+ }
  suspend fun confirmReceipt(receipt: ReceiptConfirm) = api.confirmReceipt(ledgerId(), receipt).also { refresh() }
+ fun queueReceipt(receipt: ReceiptConfirm) =
+     enqueueCreation(PendingTransaction(receipt.clientId, receipt = receipt))
+
+ fun resolveReceipt(id: String, existing: Long?) {
+     val auth = checkNotNull(state.auth)
+     val entry = cache.pending.firstOrNull { it.id == id && it.receiptReview } ?: return
+     val receipt = checkNotNull(entry.receipt).copy(existingTransactionId = existing, checkBeforeCreate = false)
+     updateCache(auth, cache.copy(pending = cache.pending.map {
+         if (it.id == id) it.copy(receipt = receipt, receiptReview = false) else it
+     }))
+     refresh()
+ }
+
+ private fun enqueueCreation(entry: PendingTransaction) {
+     val auth = checkNotNull(state.auth)
+     if (cache.pending.none { it.id == entry.id }) {
+         updateCache(auth, cache.copy(pending = cache.pending + entry))
+     }
+     refresh()
+ }
  suspend fun addCashWallet(name: String): PaymentMethod =
      api.addPayment(ledgerId(), PaymentCreate("CASH", name, 0)).also { refresh() }
  suspend fun saveCategory(existing: Category?, type: String, name: String) {
@@ -319,13 +354,12 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
      refresh()
  }
  fun addTx(type: String, amount: Long, category: Long, payment: Long, merchant: String, memo: String): Boolean {
-     val auth = state.auth ?: return false
+     if (state.auth == null) return false
      val request = TxCreate(type, amount, OffsetDateTime.now().toString(), category, payment,
          merchant.ifBlank { null }, memo.ifBlank { null })
      return try {
          val entry = PendingTransaction(UUID.randomUUID().toString(), request)
-         updateCache(auth, cache.copy(pending = cache.pending + entry))
-         refresh()
+         enqueueCreation(entry)
          true
      } catch (failure: IOException) {
          fail(failure)
@@ -361,6 +395,7 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var dialog by remember { mutableStateOf<String?>(null) }
     var transaction by remember { mutableStateOf<MoneyTx?>(null) }
     var conflictId by remember { mutableStateOf<String?>(null) }
+    var receiptReviewId by remember { mutableStateOf<String?>(null) }
     var edit by remember { mutableStateOf<TransactionDetail?>(null) }
     var paymentEdit by remember { mutableStateOf<PaymentMethod?>(null) }
     var categoryEdit by remember { mutableStateOf<Category?>(null) }
@@ -399,12 +434,14 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         OutlinedButton({ dialog = "imports" }) { Text("카드 거래 가져오기") }
         if (s.offline || s.pending.isNotEmpty() || s.changes.isNotEmpty() || s.needsLogin) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val count = s.pending.count { it.failure == null } + s.changes.count { it.ready }
+                val count = s.pending.count { it.ready } + s.changes.count { it.ready }
                 val conflicts = s.changes.count { it.conflict }
+                val receiptReviews = s.pending.count { it.receiptReview }
                 val status = when {
                     s.needsLogin -> "동기화를 계속하려면 다시 로그인하세요."
                     s.offline -> "오프라인 · 동기화 대기 ${count}건"
                     conflicts > 0 -> "동기화 충돌 ${conflicts}건"
+                    receiptReviews > 0 -> "영수증 중복 확인 ${receiptReviews}건"
                     s.syncing -> "동기화 중 · 대기 ${count}건"
                     else -> "동기화 대기 ${count}건"
                 }
@@ -441,11 +478,18 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
                 }
                 items(s.pending, key = { it.id }) { entry ->
                     ListItem(
-                        headlineContent = { Text(entry.request.merchant ?: entry.request.memo ?: "수입·지출") },
-                        supportingContent = { Text(entry.failure ?: "기기에 저장됨 · 동기화 대기") },
+                        headlineContent = { Text(entry.title) },
+                        supportingContent = { Text(when {
+                            entry.failure != null -> entry.failure
+                            entry.receiptReview -> "카드 거래와 중복될 수 있습니다."
+                            entry.transfer != null -> "이체 · 수수료 ${won(entry.transfer.feeAmount)} · 동기화 대기"
+                            entry.receipt != null -> "영수증 · 동기화 대기"
+                            else -> "기기에 저장됨 · 동기화 대기"
+                        }) },
                         trailingContent = {
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(won(entry.request.amount))
+                                Text(won(entry.amount))
+                                if (entry.receiptReview) TextButton({ receiptReviewId = entry.id }) { Text("중복 확인") }
                                 if (entry.failure != null) TextButton({ vm.discardRejected(entry.id) }) { Text("삭제") }
                             }
                         },
@@ -511,6 +555,9 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             vm.resolveChange(change.id, applyLocal)
             conflictId = null
         }
+    }
+    s.pending.firstOrNull { it.id == receiptReviewId && it.receiptReview }?.let { entry ->
+        QueuedReceiptReview(entry, vm) { receiptReviewId = null }
     }
     edit?.let { TransactionEditor(s, vm, it) { edit = null; browsing = null } }
 }
