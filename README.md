@@ -38,6 +38,7 @@ Spring Boot 백엔드와 Android 네이티브 앱으로 만드는 개인·공유
 - 공유 거래의 등록·수정·삭제와 기존 거래에 자료를 연결한 이력을 기록합니다. 공유 멤버는 변경한 계정, 서버 기록 시각, 변경 전후 값을 조회할 수 있습니다.
 - 공유 지출을 균등·직접 입력·비율로 나누고, 멤버별 송금 금액과 송금·수령 완료 상태를 확인할 수 있습니다.
 - 개인·공유 가계부를 JSON 파일로 백업하고 새 가계부로 복원합니다. 결제수단 잔액과 정산 송금·수령 상태를 함께 복원합니다.
+- PostgreSQL 예약 백업과 격리 복구 훈련 스크립트를 제공합니다. 백업을 만들 때 읽기 전용 세션을 사용하고, 백업 체크섬을 검증한 뒤 새 데이터베이스에 복구합니다.
 
 ### PostgreSQL 연동 검증
 
@@ -68,7 +69,38 @@ Spring Boot 백엔드와 Android 네이티브 앱으로 만드는 개인·공유
 ## 해야 할 작업
 
 - 다양한 영수증에서 OCR 정확도 검증과 개선, 카드사 앱에서 직접 발송한 푸시 수신 검증과 추가 형식 지원.
-- 운영 데이터베이스 백업과 복구 훈련. 세부 순서는 개발 로드맵을 참고하세요.
+
+## PostgreSQL 자동 백업과 복구 훈련
+
+PowerShell 7과 서버 버전에 맞는 PostgreSQL 클라이언트 도구를 준비합니다. 백업은 `pg_dump` 커스텀 형식과 SHA-256 매니페스트를 한 쌍으로 보관합니다. 이 절차의 복구 범위는 지정한 데이터베이스의 스키마와 데이터입니다. 복구용 계정은 대상 서버에서 준비합니다. [pg_dump](https://www.postgresql.org/docs/16/app-pgdump.html) · [pg_restore](https://www.postgresql.org/docs/16/app-pgrestore.html)
+
+다음은 이번 로컬 검증에 사용한 설정입니다. 운영 환경에서는 실제 백업 서버·계정·저장 위치를 지정하고, 비밀번호가 필요한 경우 예약 작업 계정이 읽을 수 있는 libpq 비밀번호 파일을 `-PassFile`로 지정합니다. 아래 예약 작업은 Windows 사용자 세션이 로그인된 상태에서 매일 로컬 시각 02:00에 실행됩니다.
+
+~~~powershell
+$source = @{
+    PgBin = '.postgres-tools/bin'
+    BackupDirectory = '.postgres-backups'
+    Server = '127.0.0.1'
+    Port = 55432
+    Database = 'postgres'
+    User = 'moneybook'
+}
+./ops/Register-PostgresBackupTask.ps1 @source
+Start-ScheduledTask -TaskName 'Moneybook PostgreSQL Backup'
+Get-ScheduledTaskInfo -TaskName 'Moneybook PostgreSQL Backup'
+~~~
+
+별도 PostgreSQL 인스턴스를 준비한 뒤 아래 예처럼 백업 파일을 새 DB에 적용합니다. 복구 스크립트가 체크섬을 검증하고 빈 DB를 생성하며, 대상 DB 이름이 이미 있으면 생성 단계에서 종료합니다. `pg_restore`는 한 트랜잭션에서 복구합니다.
+
+~~~powershell
+$archive = Get-ChildItem .postgres-backups -Filter '*.dump' |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+./ops/Restore-PostgresDrill.ps1 -PgBin '.postgres-tools/bin' -Archive $archive.FullName -Server '127.0.0.1' -Port 55433 -Database 'moneybook_recovery' -User 'moneybook'
+~~~
+
+복구 검증용 백엔드는 `DB_URL=jdbc:postgresql://127.0.0.1:55433/moneybook_recovery?options=-c%20default_transaction_read_only%3Don` 및 `PORT=18091`로 실행합니다. 훈련에서는 Flyway와 반복 거래 실행을 끄고, Android APK를 `-PmoneybookApiPort=18091`로 빌드했습니다.
+
+2026-12-07 로컬 PostgreSQL 16.15 원본을 Windows 예약 작업으로 백업했습니다. 즉시 실행 결과는 성공 코드 `0`이었고, 다음 일일 실행 시각은 2026-12-08 02:00(KST)으로 확인했습니다. 예약 작업의 산출물을 별도 인스턴스에 복구한 뒤 `public` 테이블 40개의 행 수와 데이터 해시가 일치했습니다. 복구 전후 원본의 해시도 같았습니다. 에뮬레이터에서 개인 지출 5,500원과 잔액 18,500원, 공유 지출 12,401원과 잔액 27,599원, 6,200원 정산 완료를 확인했습니다.
 
 ## 가계부 백업·복원
 

@@ -6,4 +6,7 @@
 local.properties
 *.iml
 .env
+.postgres-backups/
+.postgres-tools/
+.postgres-drill/
 
