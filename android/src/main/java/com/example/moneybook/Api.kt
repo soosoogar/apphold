@@ -1,6 +1,8 @@
 package com.example.moneybook
 import com.google.gson.annotations.SerializedName
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody
+import okhttp3.ResponseBody
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.*
@@ -44,6 +46,10 @@ data class TransferEdit(val transfer: TransferRequest, val version: Long)
 
 interface MoneybookApi {
  @GET("api/v1/ledgers") suspend fun ledgers(): List<LedgerChoice>
+ @Streaming
+ @GET("api/v1/ledgers/{id}/backup") suspend fun ledgerBackup(@Path("id") id: Long): ResponseBody
+ @POST("api/v1/ledgers/restore")
+ suspend fun restoreLedger(@Header("Idempotency-Key") client: String, @Body data: RequestBody): LedgerChoice
  @GET("api/v1/ledgers/{id}/transaction-audit")
  suspend fun transactionAudit(@Path("id") id: Long, @Query("before") before: Long?): AuditPage
  @GET("api/v1/ledgers/{id}/settlements") suspend fun settlements(@Path("id") id: Long): List<SettlementPlan>

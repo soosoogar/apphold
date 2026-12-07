@@ -25,7 +25,7 @@ internal fun ledgerRole(role: String) = when (role) {
 private val inviteRoles = mapOf("EDITOR" to "편집자", "VIEWER" to "조회자")
 
 @Composable
-internal fun SharedLedgerPicker(state: UiState, vm: MoneybookViewModel, close: () -> Unit) {
+internal fun SharedLedgerPicker(state: UiState, vm: MoneybookViewModel, close: () -> Unit, openBackup: () -> Unit) {
     val scope = rememberCoroutineScope()
     val selected = checkNotNull(state.ledger)
     val context = LocalContext.current
@@ -131,7 +131,7 @@ internal fun SharedLedgerPicker(state: UiState, vm: MoneybookViewModel, close: (
                     else -> {
                         ledgers.forEach { ledger ->
                             TextButton({ open(ledger) }, enabled = !busy && (!ledger.shared || online)) {
-                                Text(if (ledger.shared) ledger.name else "개인 가계부")
+                                Text(if (ledger.id == vm.personalLedger().id) "개인 가계부" else ledger.name)
                                 if (ledger.id == selected.id) Text(" · 사용 중")
                                 else if (ledger.shared) Text(" · ${ledgerRole(ledger.role)}")
                             }
@@ -140,6 +140,9 @@ internal fun SharedLedgerPicker(state: UiState, vm: MoneybookViewModel, close: (
                             changePanel("members")
                             action("멤버를 불러오지 못했습니다.") { members = vm.participants(selected.id) }
                         }, enabled = online && !busy) { Text("멤버·초대") }
+                        if (selected.role == "OWNER") {
+                            TextButton(openBackup, enabled = online && !busy) { Text("백업·복원") }
+                        }
                         HorizontalDivider()
                         TextButton({ changePanel("create") }, enabled = online && !busy) { Text("공유 가계부 만들기") }
                         TextButton({ changePanel("join") }, enabled = online && !busy) { Text("초대 코드로 참여") }

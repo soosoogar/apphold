@@ -25,6 +25,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.HttpException
 import java.io.IOException
 import java.time.OffsetDateTime
@@ -113,6 +115,9 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
 
  suspend fun availableLedgers() = api.ledgers()
  fun personalLedger() = personalChoice(checkNotNull(personal))
+ internal suspend fun ledgerBackup(id: Long) = api.ledgerBackup(id)
+ internal suspend fun restoreLedger(id: String, data: ByteArray) =
+     api.restoreLedger(id, data.toRequestBody("application/json".toMediaType()))
  suspend fun createShared(name: String) = api.createShared(mapOf("name" to name))
  suspend fun joinShared(code: String) = api.joinShared(mapOf("code" to code))
  suspend fun createInvite(id: Long, role: String) = api.invite(id, mapOf("role" to role))
@@ -450,6 +455,7 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var conflictId by remember { mutableStateOf<String?>(null) }
     var receiptReviewId by remember { mutableStateOf<String?>(null) }
     var ledgerPicker by remember { mutableStateOf(false) }
+    var backup by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<TransactionDetail?>(null) }
     var paymentEdit by remember { mutableStateOf<PaymentMethod?>(null) }
     var categoryEdit by remember { mutableStateOf<Category?>(null) }
@@ -464,7 +470,9 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         TransactionBrowse(s, vm, browsing == "calendar", { browsing = null }) { transaction = it }
     } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (s.ledger?.shared == true) s.ledger.name else "${s.auth?.nickname}님의 가계부", Modifier.weight(1f),
+            val ledger = s.ledger
+            Text(if (ledger != null && ledger.id != vm.personalLedger().id) ledger.name
+                else "${s.auth?.nickname}님의 가계부", Modifier.weight(1f),
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             TextButton(vm::signOut) { Text(if (s.needsLogin) "다시 로그인" else "로그아웃") }
         }
@@ -599,7 +607,14 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             }
         }
     }
-    if (ledgerPicker) SharedLedgerPicker(s, vm) { ledgerPicker = false }
+    if (ledgerPicker) SharedLedgerPicker(s, vm, { ledgerPicker = false }) {
+        ledgerPicker = false
+        backup = true
+    }
+    if (backup) LedgerBackupDialog(s, vm, { backup = false }) { restored ->
+        backup = false
+        vm.selectLedger(restored)
+    }
     when (dialog) {
         "receipt" -> ReceiptScreen(s, vm) { dialog = null }
         "imports" -> CardImportScreen(s, vm) { dialog = null }
