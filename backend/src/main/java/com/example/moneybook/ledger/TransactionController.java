@@ -10,16 +10,18 @@ import org.springframework.web.server.ResponseStatusException;
  private final LedgerAccess access;
  private final ReceiptRepository receipts;
  private final JdbcTemplate jdbc;
+ private final TransactionAudit audit;
 
  public TransactionController(TransactionRepository txs, PaymentMethodRepository payments,
                               CategoryRepository categories, LedgerAccess access, ReceiptRepository receipts,
-                              JdbcTemplate jdbc) {
+                              JdbcTemplate jdbc, TransactionAudit audit) {
   this.txs = txs;
   this.payments = payments;
   this.categories = categories;
   this.access = access;
   this.receipts = receipts;
   this.jdbc = jdbc;
+  this.audit = audit;
  }
  public record Request(@NotNull MoneyTransaction.Type type,@Positive long amount,@NotNull OffsetDateTime occurredAt,@NotNull Long categoryId,@NotNull Long paymentMethodId,@Size(max=100) String merchant,@Size(max=500) String memo){}
  public record Summary(long income,long expense,long balance){}
@@ -60,7 +62,9 @@ import org.springframework.web.server.ResponseStatusException;
    var previous = txs.findByLedgerIdAndClientId(ledger, clientId);
    if (previous.isPresent()) return previous.get();
   }
-  return addToLockedLedger(ledger, r, clientId);
+  var transaction = addToLockedLedger(ledger, r, clientId);
+  audit.created(transaction, a);
+  return transaction;
  }
 
  MoneyTransaction addToLockedLedger(Long ledger, Request r) {
@@ -85,9 +89,11 @@ import org.springframework.web.server.ResponseStatusException;
   if (transaction.type == MoneyTransaction.Type.TRANSFER) {
    throw new IllegalArgumentException("이체 수정 화면을 사용하세요.");
   }
+  var before = audit.capture(transaction);
   applyTransaction(transaction, true);
   updateStandard(transaction, request.transaction());
   recordMutation(id, clientId, "EDIT");
+  audit.updated(transaction, auth, before);
   return txs.saveAndFlush(transaction);
  }
 
@@ -105,7 +111,9 @@ import org.springframework.web.server.ResponseStatusException;
       request.occurredAt(), null, request.fromPaymentMethodId(), null, request.memo());
   transaction.clientId = clientId;
   updateTransfer(transaction, request);
-  return txs.save(transaction);
+  txs.save(transaction);
+  audit.created(transaction, auth);
+  return transaction;
  }
 
  @PatchMapping("/transfers/{id}")
@@ -119,9 +127,11 @@ import org.springframework.web.server.ResponseStatusException;
   if (transaction.type != MoneyTransaction.Type.TRANSFER) {
    throw new IllegalArgumentException("이체 거래를 선택하세요.");
   }
+  var before = audit.capture(transaction);
   applyTransaction(transaction, true);
   updateTransfer(transaction, request.transfer());
   recordMutation(id, clientId, "TRANSFER");
+  audit.updated(transaction, auth, before);
   return txs.saveAndFlush(transaction);
  }
 
@@ -256,8 +266,10 @@ import org.springframework.web.server.ResponseStatusException;
   var transaction = lockTransaction(id, auth);
   if (transaction.deletedAt != null) return;
   if (version != null) checkVersion(transaction, version);
+  var before = audit.capture(transaction);
   applyTransaction(transaction, true);
   transaction.deletedAt = OffsetDateTime.now();
+  audit.deleted(transaction, auth, before);
  }
  private List<MoneyTransaction> range(Long ledger,YearMonth m){ZoneId z=ZoneId.of("Asia/Seoul");return txs.inRange(ledger,m.atDay(1).atStartOfDay(z).toOffsetDateTime(),m.plusMonths(1).atDay(1).atStartOfDay(z).toOffsetDateTime());}
 }

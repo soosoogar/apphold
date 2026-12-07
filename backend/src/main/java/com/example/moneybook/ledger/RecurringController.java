@@ -124,8 +124,7 @@ public class RecurringController {
 
     @PostMapping("/{id}/confirm")
     public void confirm(@PathVariable Long ledger, @PathVariable Long id, @Valid @RequestBody Confirm input, Authentication auth) {
-        access.require(ledger, auth);
-        execution.run(ledger, id, input.date(), Mode.CONFIRM);
+        execution.run(ledger, id, input.date(), Mode.CONFIRM, auth);
     }
 }
 
@@ -134,11 +133,16 @@ class RecurringExecution {
     private final LedgerRepository ledgers;
     private final TransactionController transactions;
     private final JdbcTemplate jdbc;
+    private final LedgerAccess access;
+    private final TransactionAudit audit;
 
-    RecurringExecution(LedgerRepository ledgers, TransactionController transactions, JdbcTemplate jdbc) {
+    RecurringExecution(LedgerRepository ledgers, TransactionController transactions, JdbcTemplate jdbc,
+                       LedgerAccess access, TransactionAudit audit) {
         this.ledgers = ledgers;
         this.transactions = transactions;
         this.jdbc = jdbc;
+        this.access = access;
+        this.audit = audit;
     }
 
     List<RecurringController.Rule> rules(Long ledger) {
@@ -162,8 +166,9 @@ class RecurringExecution {
     }
 
     @Transactional
-    public void run(Long ledger, Long id, LocalDate date, RecurringController.Mode mode) {
-        ledgers.lock(ledger).orElseThrow();
+    public void run(Long ledger, Long id, LocalDate date, RecurringController.Mode mode, Authentication auth) {
+        if (auth == null) ledgers.lock(ledger).orElseThrow();
+        else access.lock(ledger, auth);
         var rule = rule(ledger, id);
         if (rule.mode() != mode) throw new IllegalArgumentException("반복 거래 등록 방식을 확인하세요.");
         Integer created = jdbc.queryForObject(
@@ -178,6 +183,7 @@ class RecurringExecution {
                 rule.title(), null);
         var transaction = transactions.addToLockedLedger(ledger, request);
         transaction.source = "RECURRING";
+        audit.created(transaction, auth);
         jdbc.update("insert into recurring_occurrences(rule_id,occurrence_date,transaction_id) values(?,?,?)",
                 id, date, transaction.id);
         LocalDate next = switch (rule.cadence()) {
@@ -219,7 +225,7 @@ class RecurringSchedule {
                 """, (rs, index) -> new Due(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDate.class)), today);
         for (var item : due) {
             try {
-                execution.run(item.ledger(), item.id(), item.date(), RecurringController.Mode.AUTO);
+                execution.run(item.ledger(), item.id(), item.date(), RecurringController.Mode.AUTO, null);
             } catch (RuntimeException failure) {
                 LoggerFactory.getLogger(RecurringSchedule.class).warn("반복 거래 {} 실행 보류", item.id(), failure);
             }

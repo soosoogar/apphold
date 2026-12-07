@@ -21,15 +21,17 @@ public class ReceiptController {
     private final TransactionRepository transactions;
     private final PaymentMethodRepository payments;
     private final TransactionController transactionController;
+    private final TransactionAudit audit;
 
     public ReceiptController(LedgerAccess access, ReceiptRepository receipts,
                              TransactionRepository transactions, PaymentMethodRepository payments,
-                             TransactionController transactionController) {
+                             TransactionController transactionController, TransactionAudit audit) {
         this.access = access;
         this.receipts = receipts;
         this.transactions = transactions;
         this.payments = payments;
         this.transactionController = transactionController;
+        this.audit = audit;
     }
 
     public record Details(@Positive long amount, @NotNull OffsetDateTime occurredAt,
@@ -73,26 +75,31 @@ public class ReceiptController {
 
         var d = request.details();
         var source = request.source() == null ? Source.RECEIPT : request.source();
-        Long transactionId = request.existingTransactionId();
-        if (transactionId == null) {
+        MoneyTransaction transaction;
+        if (request.existingTransactionId() == null) {
             if (d.paymentMethodId() == null || request.categoryId() == null) {
                 throw new IllegalArgumentException("카테고리와 결제수단을 선택하세요.");
             }
             if (request.checkBeforeCreate() && !findCandidates(ledger, d).isEmpty()) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "기존 카드 거래를 확인하세요.");
             }
-            var t = transactionController.addToLockedLedger(ledger, new TransactionController.Request(
+            transaction = transactionController.addToLockedLedger(ledger, new TransactionController.Request(
                     MoneyTransaction.Type.EXPENSE, d.amount(), d.occurredAt(), request.categoryId(),
                     d.paymentMethodId(), d.merchant(), null));
-            t.source = source.name();
-            transactionId = t.id;
-        } else if (findCandidates(ledger, d).stream().noneMatch(c -> c.id().equals(request.existingTransactionId()))) {
-            throw new IllegalArgumentException("연결할 카드 거래를 다시 확인하세요.");
+            transaction.source = source.name();
+        } else {
+            if (findCandidates(ledger, d).stream().noneMatch(c -> c.id().equals(request.existingTransactionId()))) {
+                throw new IllegalArgumentException("연결할 카드 거래를 다시 확인하세요.");
+            }
+            transaction = transactions.findById(request.existingTransactionId()).orElseThrow();
         }
-        var record = new ReceiptRecord(ledger, request.clientId(), transactionId,
+        var record = new ReceiptRecord(ledger, request.clientId(), transaction.id,
                 d.merchant(), d.amount(), d.occurredAt());
         record.source = source.name();
-        return receipts.save(record);
+        receipts.save(record);
+        if (request.existingTransactionId() == null) audit.created(transaction, auth);
+        else audit.attached(transaction, auth, record);
+        return record;
     }
 
     private static String normalize(String value) {

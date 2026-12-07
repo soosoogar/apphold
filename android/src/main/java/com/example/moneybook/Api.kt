@@ -44,6 +44,8 @@ data class TransferEdit(val transfer: TransferRequest, val version: Long)
 
 interface MoneybookApi {
  @GET("api/v1/ledgers") suspend fun ledgers(): List<LedgerChoice>
+ @GET("api/v1/ledgers/{id}/transaction-audit")
+ suspend fun transactionAudit(@Path("id") id: Long, @Query("before") before: Long?): AuditPage
  @POST("api/v1/ledgers/shared") suspend fun createShared(@Body request: Map<String, String>): LedgerChoice
  @POST("api/v1/ledgers/join") suspend fun joinShared(@Body request: Map<String, String>): LedgerChoice
  @POST("api/v1/ledgers/{id}/invitations")

@@ -117,6 +117,7 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
  suspend fun joinShared(code: String) = api.joinShared(mapOf("code" to code))
  suspend fun createInvite(id: Long, role: String) = api.invite(id, mapOf("role" to role))
  suspend fun participants(id: Long) = api.participants(id)
+ internal suspend fun transactionAudit(id: Long, before: Long?) = api.transactionAudit(id, before)
  suspend fun changeRole(id: Long, member: Long, role: String) = api.updateRole(id, member, mapOf("role" to role))
  suspend fun removeParticipant(id: Long, member: Long) = api.removeParticipant(id, member)
 
@@ -448,6 +449,8 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var browsing by remember { mutableStateOf<String?>(null) }
     if (browsing == "planning") {
         PlanningScreen(s, vm) { browsing = null; vm.refresh() }
+    } else if (browsing == "audit") {
+        TransactionAuditScreen(checkNotNull(s.ledger), vm) { browsing = null }
     } else if (browsing != null) {
         TransactionBrowse(s, vm, browsing == "calendar", { browsing = null }) { transaction = it }
     } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
@@ -484,7 +487,10 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             OutlinedButton({ browsing = "search" }) { Text("거래 검색") }
             OutlinedButton({ browsing = "planning" }) { Text("예산·통계") }
         }
-        OutlinedButton({ dialog = "imports" }, enabled = s.canWrite) { Text("카드 거래 가져오기") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ dialog = "imports" }, enabled = s.canWrite) { Text("카드 거래 가져오기") }
+            if (s.ledger?.shared == true) OutlinedButton({ browsing = "audit" }) { Text("감사 로그") }
+        }
         if (s.offline || s.pending.isNotEmpty() || s.changes.isNotEmpty() || s.needsLogin) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val count = s.pending.count { it.ready } + s.changes.count { it.ready }
