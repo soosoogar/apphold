@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import retrofit2.HttpException
+import java.io.IOException
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -47,19 +49,68 @@ internal fun localTime(timestamp: String): String =
     OffsetDateTime.parse(timestamp).atZoneSameInstant(seoul).format(displayTime)
 
 @Composable
-internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> Unit, edit: (TransactionDetail) -> Unit) {
+internal fun TransactionDetails(item: MoneyTx, state: UiState, vm: MoneybookViewModel, close: () -> Unit,
+                                edit: (TransactionDetail) -> Unit) {
+    val id = item.id
     var detail by remember(id) { mutableStateOf<TransactionDetail?>(null) }
-    var error by remember(id) { mutableStateOf(false) }
+    var cached by remember(id) { mutableStateOf(false) }
+    var error by remember(id) { mutableStateOf<String?>(null) }
     var attempt by remember(id) { mutableIntStateOf(0) }
-    LaunchedEffect(id, attempt) {
-        error = false
+    var confirmDelete by remember(id) { mutableStateOf(false) }
+    val change = state.changes.firstOrNull { it.original.id == id }
+    fun showCached() {
+        detail = TransactionDetail(item,
+            state.payments.find { it.id == item.paymentMethodId }?.name,
+            state.payments.find { it.id == item.destinationPaymentMethodId }?.name,
+            null, state.categories.find { it.id == item.categoryId }?.name, emptyList())
+        cached = true
+    }
+    LaunchedEffect(id, attempt, state.offline, state.needsLogin) {
+        error = null
+        if (state.offline || state.needsLogin) {
+            showCached()
+            return@LaunchedEffect
+        }
         try {
             detail = vm.transactionDetail(id)
+            cached = false
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: IOException) {
+            showCached()
+        } catch (failure: HttpException) {
+            if (failure.code() >= 500) showCached()
+            else {
+                detail = null
+                error = "거래 상세를 불러오지 못했습니다."
+            }
         } catch (_: Exception) {
-            error = true
+            error = "거래 상세를 불러오지 못했습니다."
         }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("거래 삭제") },
+            text = { Text("이 거래를 삭제할까요? 동기화되면 잔액에 반영됩니다.") },
+            dismissButton = { TextButton({ confirmDelete = false }) { Text("취소") } },
+            confirmButton = {
+                Button({
+                    try {
+                        vm.deleteTransaction(checkNotNull(detail).transaction)
+                        close()
+                    } catch (_: IOException) {
+                        confirmDelete = false
+                        error = "기기에 삭제를 저장하지 못했습니다."
+                    } catch (_: IllegalStateException) {
+                        confirmDelete = false
+                        error = "이미 동기화 대기 중인 거래입니다."
+                    }
+                }, enabled = detail != null && change == null) { Text("삭제 예약") }
+            },
+        )
+        return
     }
 
     AlertDialog(
@@ -72,8 +123,8 @@ internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> U
             ) {
                 val data = detail
                 when {
-                    error -> {
-                        Text("거래 상세를 불러오지 못했습니다.")
+                    error != null -> {
+                        Text(checkNotNull(error))
                         TextButton(onClick = { attempt++ }) { Text("다시 시도") }
                     }
                     data == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -98,8 +149,11 @@ internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> U
                         data.categoryName?.let { Text("카테고리 · $it") }
                         transaction.memo?.takeIf(String::isNotBlank)?.let { Text("메모 · $it") }
                         HorizontalDivider()
-                        Text("연결된 자료 ${data.receipts.size}건", style = MaterialTheme.typography.titleMedium)
-                        if (data.receipts.isEmpty()) Text("연결된 자료가 없습니다.")
+                        if (cached) Text("기기에 저장된 거래입니다. 연결 자료는 온라인에서 확인할 수 있습니다.")
+                        else {
+                            Text("연결된 자료 ${data.receipts.size}건", style = MaterialTheme.typography.titleMedium)
+                            if (data.receipts.isEmpty()) Text("연결된 자료가 없습니다.")
+                        }
                         data.receipts.forEach { receipt ->
                             OutlinedCard(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -114,7 +168,12 @@ internal fun TransactionDetails(id: Long, vm: MoneybookViewModel, close: () -> U
                 }
             }
         },
-        confirmButton = { detail?.let { data -> Button(onClick = { edit(data) }) { Text("수정") } } },
-        dismissButton = { TextButton(onClick = close) { Text("닫기") } }
+        confirmButton = { detail?.let { data -> Button(onClick = { edit(data) }, enabled = change == null) { Text("수정") } } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = close) { Text("닫기") }
+                if (detail != null) TextButton({ confirmDelete = true }, enabled = change == null) { Text("삭제") }
+            }
+        }
     )
 }

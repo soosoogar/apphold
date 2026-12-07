@@ -1,6 +1,7 @@
 package com.example.moneybook.ledger;
 import com.example.moneybook.domain.*; import com.example.moneybook.repo.*; import jakarta.validation.Valid; import jakarta.validation.constraints.*; import org.springframework.security.core.Authentication; import org.springframework.transaction.annotation.Transactional; import org.springframework.web.bind.annotation.*; import java.time.*; import java.util.*;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.server.ResponseStatusException;
 @RestController @RequestMapping("/api/v1") public class TransactionController {
  private final TransactionRepository txs;
@@ -8,14 +9,17 @@ import org.springframework.web.server.ResponseStatusException;
  private final CategoryRepository categories;
  private final LedgerAccess access;
  private final ReceiptRepository receipts;
+ private final JdbcTemplate jdbc;
 
  public TransactionController(TransactionRepository txs, PaymentMethodRepository payments,
-                              CategoryRepository categories, LedgerAccess access, ReceiptRepository receipts) {
+                              CategoryRepository categories, LedgerAccess access, ReceiptRepository receipts,
+                              JdbcTemplate jdbc) {
   this.txs = txs;
   this.payments = payments;
   this.categories = categories;
   this.access = access;
   this.receipts = receipts;
+  this.jdbc = jdbc;
  }
  public record Request(@NotNull MoneyTransaction.Type type,@Positive long amount,@NotNull OffsetDateTime occurredAt,@NotNull Long categoryId,@NotNull Long paymentMethodId,@Size(max=100) String merchant,@Size(max=500) String memo){}
  public record Summary(long income,long expense,long balance){}
@@ -72,14 +76,18 @@ import org.springframework.web.server.ResponseStatusException;
 
  @PatchMapping("/transactions/{id}")
  @Transactional
- public MoneyTransaction edit(@PathVariable Long id, @Valid @RequestBody Edit request, Authentication auth) {
+ public MoneyTransaction edit(@PathVariable Long id, @Valid @RequestBody Edit request,
+                              @RequestHeader(value = "Idempotency-Key", required = false) UUID clientId,
+                              Authentication auth) {
   var transaction = lockTransaction(id, auth);
+  if (mutationApplied(id, clientId, "EDIT")) return transaction;
   checkVersion(transaction, request.version());
   if (transaction.type == MoneyTransaction.Type.TRANSFER) {
    throw new IllegalArgumentException("이체 수정 화면을 사용하세요.");
   }
   applyTransaction(transaction, true);
   updateStandard(transaction, request.transaction());
+  recordMutation(id, clientId, "EDIT");
   return txs.saveAndFlush(transaction);
  }
 
@@ -95,14 +103,18 @@ import org.springframework.web.server.ResponseStatusException;
 
  @PatchMapping("/transfers/{id}")
  @Transactional
- public MoneyTransaction editTransfer(@PathVariable Long id, @Valid @RequestBody TransferEdit request, Authentication auth) {
+ public MoneyTransaction editTransfer(@PathVariable Long id, @Valid @RequestBody TransferEdit request,
+                                      @RequestHeader(value = "Idempotency-Key", required = false) UUID clientId,
+                                      Authentication auth) {
   var transaction = lockTransaction(id, auth);
+  if (mutationApplied(id, clientId, "TRANSFER")) return transaction;
   checkVersion(transaction, request.version());
   if (transaction.type != MoneyTransaction.Type.TRANSFER) {
    throw new IllegalArgumentException("이체 거래를 선택하세요.");
   }
   applyTransaction(transaction, true);
   updateTransfer(transaction, request.transfer());
+  recordMutation(id, clientId, "TRANSFER");
   return txs.saveAndFlush(transaction);
  }
 
@@ -174,6 +186,18 @@ import org.springframework.web.server.ResponseStatusException;
   }
  }
 
+ private boolean mutationApplied(Long id, UUID clientId, String operation) {
+  return clientId != null && Boolean.TRUE.equals(jdbc.queryForObject(
+      "select exists (select 1 from transaction_mutations where transaction_id = ? and client_id = ? and operation = ?)",
+      Boolean.class, id, clientId, operation));
+ }
+
+ private void recordMutation(Long id, UUID clientId, String operation) {
+  if (clientId != null) jdbc.update(
+      "insert into transaction_mutations (transaction_id, client_id, operation) values (?, ?, ?)",
+      id, clientId, operation);
+ }
+
  private void applyTransaction(MoneyTransaction transaction, boolean reverse) {
   var from = requirePayment(transaction.ledgerId, transaction.paymentMethodId, true);
   long amount = reverse ? -transaction.amount : transaction.amount;
@@ -220,9 +244,11 @@ import org.springframework.web.server.ResponseStatusException;
 
  @DeleteMapping("/transactions/{id}")
  @Transactional
- public void delete(@PathVariable Long id, Authentication auth) {
+ public void delete(@PathVariable Long id, @RequestParam(required = false) @PositiveOrZero Long version,
+                    Authentication auth) {
   var transaction = lockTransaction(id, auth);
   if (transaction.deletedAt != null) return;
+  if (version != null) checkVersion(transaction, version);
   applyTransaction(transaction, true);
   transaction.deletedAt = OffsetDateTime.now();
  }

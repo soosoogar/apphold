@@ -41,6 +41,7 @@ data class UiState(
     val transactions: List<MoneyTx> = emptyList(),
     val summary: Summary = Summary(0, 0, 0),
     val pending: List<PendingTransaction> = emptyList(),
+    val changes: List<TransactionChange> = emptyList(),
     val offline: Boolean = false,
     val needsLogin: Boolean = false,
     val syncing: Boolean = false,
@@ -78,7 +79,8 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
          while (true) {
              delay(10_000)
              if (state.auth != null &&
-                 (state.offline || cache.month != month() || cache.pending.any { it.failure == null })) refresh()
+                 (state.offline || cache.month != month() || cache.pending.any { it.failure == null } ||
+                     cache.changes.any { it.ready })) refresh()
          }
      }
  }
@@ -124,6 +126,7 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
          transactions = if (currentMonth) cache.transactions else emptyList(),
          summary = if (currentMonth) cache.summary else Summary(0, 0, 0),
          pending = cache.pending,
+         changes = cache.changes,
      )
  }
 
@@ -149,14 +152,9 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
              try {
                  val saved = api.addTransaction(auth.ledgerId, entry.id, entry.request)
                  if (state.auth !== auth) return@launch
-                 val currentMonth = OffsetDateTime.parse(saved.occurredAt)
-                     .atZoneSameInstant(ZoneId.of("Asia/Seoul")).toLocalDate().let(YearMonth::from).toString()
-                 val recent = if (saved.deletedAt == null && cache.month == currentMonth) {
-                     (listOf(saved) + cache.transactions.filterNot { it.id == saved.id })
-                         .sortedByDescending { OffsetDateTime.parse(it.occurredAt).toInstant() }
-                 } else cache.transactions
                  updateCache(auth, cache.copy(
-                     pending = cache.pending.filterNot { it.id == entry.id }, transactions = recent,
+                     pending = cache.pending.filterNot { it.id == entry.id },
+                     transactions = updatedRecent(saved.id, saved),
                  ))
              } catch (failure: HttpException) {
                  if (state.auth !== auth) return@launch
@@ -166,6 +164,10 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
                  }))
              }
          }
+         for (entry in cache.changes.filter { it.ready }) {
+             if (state.auth !== auth) return@launch
+             synchronizeChange(auth, entry)
+         }
          val id = auth.ledgerId
          val currentMonth = month()
          val categories = api.categories(id)
@@ -173,7 +175,10 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
          val transactions = api.transactions(id, currentMonth)
          val summary = api.summary(id, currentMonth)
          if (state.auth === auth) {
-             updateCache(auth, LedgerCache(categories, payments, transactions, summary, currentMonth, cache.pending))
+             updateCache(auth, cache.copy(
+                 categories = categories, payments = payments, transactions = transactions,
+                 summary = summary, month = currentMonth,
+             ))
              state = state.copy(offline = false, error = null)
          }
      } catch (cancelled: CancellationException) {
@@ -188,6 +193,83 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
      } finally {
          if (state.auth === auth) state = state.copy(syncing = false)
          syncLock.unlock()
+     }
+ }
+
+ private fun updatedRecent(id: Long, saved: MoneyTx?): List<MoneyTx> {
+     val recent = cache.transactions.filterNot { it.id == id }
+     if (saved == null || saved.deletedAt != null) return recent
+     val occurred = OffsetDateTime.parse(saved.occurredAt).atZoneSameInstant(ZoneId.of("Asia/Seoul"))
+     if (cache.month != YearMonth.from(occurred).toString()) return recent
+     return (recent + saved).sortedByDescending { OffsetDateTime.parse(it.occurredAt).toInstant() }
+ }
+
+ private suspend fun synchronizeChange(auth: AuthResponse, entry: TransactionChange) {
+     val transaction = entry.original
+     try {
+         val saved = when {
+             entry.edit != null -> api.editTransaction(transaction.id, TxEdit(entry.edit, transaction.version), entry.id)
+             entry.transfer != null ->
+                 api.editTransfer(transaction.id, TransferEdit(entry.transfer, transaction.version), entry.id)
+             else -> {
+                 api.deleteTransaction(transaction.id, transaction.version)
+                 null
+             }
+         }
+         if (state.auth === auth) updateCache(auth, cache.copy(
+             changes = cache.changes.filterNot { it.id == entry.id },
+             transactions = updatedRecent(transaction.id, saved),
+         ))
+     } catch (failure: HttpException) {
+         if (state.auth !== auth) return
+         val changed = when (failure.code()) {
+             409 -> entry.copy(conflict = true, server = latestTransaction(transaction.id))
+             404 -> entry.copy(conflict = true)
+             400, 422 -> entry.copy(failure = "카테고리·결제수단과 입력값을 확인하세요.")
+             else -> throw failure
+         }
+         if (state.auth === auth) updateCache(auth, cache.copy(changes = cache.changes.map {
+             if (it.id == entry.id) changed else it
+         }))
+     }
+ }
+
+ private suspend fun latestTransaction(id: Long): MoneyTx? = try {
+     api.transactionDetail(id).transaction
+ } catch (failure: HttpException) {
+     if (failure.code() == 404) null else throw failure
+ }
+
+ private fun enqueueChange(change: TransactionChange) {
+     val auth = checkNotNull(state.auth)
+     check(cache.changes.none { it.original.id == change.original.id }) { "이미 동기화 대기 중인 거래입니다." }
+     updateCache(auth, cache.copy(changes = cache.changes + change))
+     refresh()
+ }
+
+ fun deleteTransaction(transaction: MoneyTx) =
+     enqueueChange(TransactionChange(UUID.randomUUID().toString(), transaction))
+
+ fun resolveChange(id: String, applyLocal: Boolean) {
+     val auth = state.auth ?: return
+     val change = cache.changes.firstOrNull { it.id == id && !it.ready } ?: return
+     val server = change.server
+     if (applyLocal && server == null) return
+     try {
+         val changes = cache.changes.mapNotNull {
+             when {
+                 it.id != id -> it
+                 applyLocal && server != null -> it.copy(id = UUID.randomUUID().toString(), original = server,
+                     conflict = false, server = null, failure = null)
+                 else -> null
+             }
+         }
+         val transactions = if (change.conflict && server == null)
+             updatedRecent(change.original.id, null) else cache.transactions
+         updateCache(auth, cache.copy(changes = changes, transactions = transactions))
+         refresh()
+     } catch (failure: IOException) {
+         fail(failure)
      }
  }
  suspend fun savePayment(existing: PaymentMethod?, request: PaymentCreate) {
@@ -218,14 +300,14 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
      filters.categoryId, filters.paymentId, filters.order, page
  )
  suspend fun editTransaction(transaction: MoneyTx, request: TxCreate) {
-     api.editTransaction(transaction.id, TxEdit(request, transaction.version))
-     refresh()
+     enqueueChange(TransactionChange(UUID.randomUUID().toString(), transaction, edit = request))
  }
 
  suspend fun saveTransfer(transaction: MoneyTx?, request: TransferRequest) {
-     if (transaction == null) api.addTransfer(ledgerId(), request)
-     else api.editTransfer(transaction.id, TransferEdit(request, transaction.version))
-     refresh()
+     if (transaction == null) {
+         api.addTransfer(ledgerId(), request)
+         refresh()
+     } else enqueueChange(TransactionChange(UUID.randomUUID().toString(), transaction, transfer = request))
  }
  suspend fun receiptCandidates(details: ReceiptDetails) = api.receiptCandidates(ledgerId(), details)
  suspend fun confirmReceipt(receipt: ReceiptConfirm) = api.confirmReceipt(ledgerId(), receipt).also { refresh() }
@@ -278,6 +360,7 @@ class MainActivity:ComponentActivity(){override fun onCreate(savedInstanceState:
 fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var dialog by remember { mutableStateOf<String?>(null) }
     var transaction by remember { mutableStateOf<MoneyTx?>(null) }
+    var conflictId by remember { mutableStateOf<String?>(null) }
     var edit by remember { mutableStateOf<TransactionDetail?>(null) }
     var paymentEdit by remember { mutableStateOf<PaymentMethod?>(null) }
     var categoryEdit by remember { mutableStateOf<Category?>(null) }
@@ -314,12 +397,14 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             OutlinedButton({ browsing = "planning" }) { Text("예산·통계") }
         }
         OutlinedButton({ dialog = "imports" }) { Text("카드 거래 가져오기") }
-        if (s.offline || s.pending.isNotEmpty() || s.needsLogin) {
+        if (s.offline || s.pending.isNotEmpty() || s.changes.isNotEmpty() || s.needsLogin) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val count = s.pending.count { it.failure == null }
+                val count = s.pending.count { it.failure == null } + s.changes.count { it.ready }
+                val conflicts = s.changes.count { it.conflict }
                 val status = when {
                     s.needsLogin -> "동기화를 계속하려면 다시 로그인하세요."
                     s.offline -> "오프라인 · 동기화 대기 ${count}건"
+                    conflicts > 0 -> "동기화 충돌 ${conflicts}건"
                     s.syncing -> "동기화 중 · 대기 ${count}건"
                     else -> "동기화 대기 ${count}건"
                 }
@@ -331,10 +416,29 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         }
         Text("최근 내역", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (s.transactions.isEmpty() && s.pending.isEmpty()) {
+        if (s.transactions.isEmpty() && s.pending.isEmpty() && s.changes.isEmpty()) {
             Text("아직 거래가 없어요. 첫 거래를 기록해 보세요.", color = Color.Gray)
         } else {
             LazyColumn {
+                items(s.changes, key = { it.id }) { change ->
+                    val preview = change.preview()
+                    ListItem(
+                        headlineContent = { Text(preview.merchant ?: preview.memo ?: "거래") },
+                        supportingContent = {
+                            Text(when {
+                                change.conflict -> "충돌 · 서버에서 거래가 변경됨"
+                                change.failure != null -> change.failure
+                                change.deleting -> "삭제 · 동기화 대기"
+                                else -> "수정 · 동기화 대기"
+                            })
+                        },
+                        trailingContent = {
+                            if (change.ready) Text(won(preview.amount))
+                            else TextButton({ conflictId = change.id }) { Text("변경 확인") }
+                        },
+                    )
+                    HorizontalDivider()
+                }
                 items(s.pending, key = { it.id }) { entry ->
                     ListItem(
                         headlineContent = { Text(entry.request.merchant ?: entry.request.memo ?: "수입·지출") },
@@ -348,7 +452,8 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
                     )
                     HorizontalDivider()
                 }
-                items(s.transactions, key = { it.id }) { item ->
+                val changing = s.changes.map { it.original.id }.toSet()
+                items(s.transactions.filterNot { it.id in changing }, key = { it.id }) { item ->
                     val label = when (item.type) {
                         "TRANSFER" -> "이체"
                         "EXPENSE" -> "지출"
@@ -396,9 +501,15 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         "transfer" -> TransactionEditor(s, vm, null) { dialog = null }
     }
     transaction?.let { item ->
-        TransactionDetails(item.id, vm, { transaction = null }) { details ->
+        TransactionDetails(item, s, vm, { transaction = null }) { details ->
             transaction = null
             edit = details
+        }
+    }
+    s.changes.firstOrNull { it.id == conflictId }?.let { change ->
+        TransactionConflict(change, s, { conflictId = null }) { applyLocal ->
+            vm.resolveChange(change.id, applyLocal)
+            conflictId = null
         }
     }
     edit?.let { TransactionEditor(s, vm, it) { edit = null; browsing = null } }

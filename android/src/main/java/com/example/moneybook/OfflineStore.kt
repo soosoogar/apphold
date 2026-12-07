@@ -17,6 +17,28 @@ import javax.crypto.spec.GCMParameterSpec
 
 data class PendingTransaction(val id: String, val request: TxCreate, val failure: String? = null)
 
+data class TransactionChange(
+    val id: String,
+    val original: MoneyTx,
+    val edit: TxCreate? = null,
+    val transfer: TransferRequest? = null,
+    val conflict: Boolean = false,
+    val server: MoneyTx? = null,
+    val failure: String? = null,
+) {
+    val deleting get() = edit == null && transfer == null
+    val ready get() = !conflict && failure == null
+
+    fun preview(): MoneyTx = when {
+        edit != null -> original.copy(type = edit.type, amount = edit.amount, occurredAt = edit.occurredAt,
+            categoryId = edit.categoryId, paymentMethodId = edit.paymentMethodId, merchant = edit.merchant, memo = edit.memo)
+        transfer != null -> original.copy(amount = transfer.amount, occurredAt = transfer.occurredAt,
+            paymentMethodId = transfer.fromPaymentMethodId, destinationPaymentMethodId = transfer.toPaymentMethodId,
+            feeAmount = transfer.feeAmount, memo = transfer.memo)
+        else -> original
+    }
+}
+
 internal data class LedgerCache(
     val categories: List<Category> = emptyList(),
     val payments: List<PaymentMethod> = emptyList(),
@@ -24,6 +46,7 @@ internal data class LedgerCache(
     val summary: Summary = Summary(0, 0, 0),
     val month: String = "",
     val pending: List<PendingTransaction> = emptyList(),
+    val changes: List<TransactionChange> = emptyList(),
 )
 
 internal class OfflineStore(context: Context) {

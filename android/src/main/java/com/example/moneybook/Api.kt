@@ -75,11 +75,15 @@ interface MoneybookApi {
  @PATCH("api/v1/payment-methods/{id}")
  suspend fun editPayment(@Path("id") id:Long,@Body body:PaymentEdit):PaymentMethod
  @PATCH("api/v1/transactions/{id}")
- suspend fun editTransaction(@Path("id") id: Long, @Body request: TxEdit): MoneyTx
+ suspend fun editTransaction(@Path("id") id: Long, @Body request: TxEdit,
+                             @Header("Idempotency-Key") clientId: String): MoneyTx
+ @DELETE("api/v1/transactions/{id}")
+ suspend fun deleteTransaction(@Path("id") id: Long, @Query("version") version: Long): Unit
  @POST("api/v1/ledgers/{id}/transfers")
  suspend fun addTransfer(@Path("id") id: Long, @Body request: TransferRequest): MoneyTx
  @PATCH("api/v1/transfers/{id}")
- suspend fun editTransfer(@Path("id") id: Long, @Body request: TransferEdit): MoneyTx
+ suspend fun editTransfer(@Path("id") id: Long, @Body request: TransferEdit,
+                          @Header("Idempotency-Key") clientId: String): MoneyTx
  @GET("api/v1/transactions/{id}")
  suspend fun transactionDetail(@Path("id") id: Long): TransactionDetail
  @POST("api/v1/ledgers/{id}/receipts/candidates")
