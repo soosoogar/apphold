@@ -1,5 +1,8 @@
 package com.example.moneybook
 
+import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,21 +18,178 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import retrofit2.HttpException
+import java.io.IOException
 import java.time.OffsetDateTime
 import java.time.YearMonth
+import java.time.ZoneId
 import java.text.NumberFormat
 import java.util.Locale
+import java.util.UUID
 
-data class UiState(val auth:AuthResponse?=null,val categories:List<Category> = emptyList(),val payments:List<PaymentMethod> = emptyList(),val transactions:List<MoneyTx> = emptyList(),val summary:Summary=Summary(0,0,0),val loading:Boolean=false,val error:String?=null)
+data class UiState(
+    val auth: AuthResponse? = null,
+    val categories: List<Category> = emptyList(),
+    val payments: List<PaymentMethod> = emptyList(),
+    val transactions: List<MoneyTx> = emptyList(),
+    val summary: Summary = Summary(0, 0, 0),
+    val pending: List<PendingTransaction> = emptyList(),
+    val offline: Boolean = false,
+    val needsLogin: Boolean = false,
+    val syncing: Boolean = false,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
 
-class MoneybookViewModel:ViewModel(){
- var state by mutableStateOf(UiState()); private var token:String?=null; private val api=ApiFactory.create{token}
- fun authenticate(email:String,password:String,nickname:String,signup:Boolean)=viewModelScope.launch{runCatching{state=state.copy(loading=true,error=null);if(signup)api.signup(AuthRequest(email,password,nickname)) else api.login(AuthRequest(email,password))}.onSuccess{token=it.accessToken;state=state.copy(auth=it,loading=false);refresh()}.onFailure{fail(it)}}
- fun refresh()=viewModelScope.launch{val id=state.auth?.ledgerId?:return@launch;runCatching{val c=api.categories(id);val p=api.payments(id);val t=api.transactions(id);val s=api.summary(id,YearMonth.now().toString());UiState(state.auth,c,p,t,s)}.onSuccess{state=it}.onFailure{fail(it)}}
+class MoneybookViewModel(application: Application) : AndroidViewModel(application) {
+ var state by mutableStateOf(UiState())
+     private set
+ private val store = OfflineStore(application)
+ private var cache = LedgerCache()
+ @Volatile private var token: String? = null
+ private val api = ApiFactory.create { token }
+ private val syncLock = Mutex()
+ private val connectivity = application.getSystemService(ConnectivityManager::class.java)
+ private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+     override fun onAvailable(network: Network) { refresh() }
+     override fun onLost(network: Network) {
+         viewModelScope.launch {
+             if (connectivity.activeNetwork == null) state = state.copy(offline = true)
+         }
+     }
+ }
+
+ init {
+     try {
+         store.session()?.let(::openSession)
+     } catch (failure: Exception) {
+         fail(failure)
+     }
+     connectivity.registerDefaultNetworkCallback(networkCallback)
+     refresh()
+     viewModelScope.launch {
+         while (true) {
+             delay(10_000)
+             if (state.auth != null &&
+                 (state.offline || cache.month != month() || cache.pending.any { it.failure == null })) refresh()
+         }
+     }
+ }
+
+ override fun onCleared() {
+     connectivity.unregisterNetworkCallback(networkCallback)
+     super.onCleared()
+ }
+
+ private fun openSession(auth: AuthResponse) {
+     cache = store.ledger(auth)
+     token = auth.accessToken.takeIf(String::isNotBlank)
+     state = UiState(auth = auth, needsLogin = token == null, offline = connectivity.activeNetwork == null)
+     publish()
+ }
+
+ fun authenticate(email: String, password: String, nickname: String, signup: Boolean) = viewModelScope.launch {
+     state = state.copy(loading = true, error = null)
+     try {
+         val auth = if (signup) api.signup(AuthRequest(email, password, nickname))
+             else api.login(AuthRequest(email, password))
+         store.saveSession(auth)
+         openSession(auth)
+         refresh()
+     } catch (cancelled: CancellationException) {
+         throw cancelled
+     } catch (failure: Exception) {
+         fail(failure)
+     }
+ }
+
+ fun signOut() {
+     store.clearSession()
+     token = null
+     cache = LedgerCache()
+     state = UiState()
+ }
+
+ private fun publish() {
+     val currentMonth = cache.month == month()
+     state = state.copy(
+         categories = cache.categories, payments = cache.payments,
+         transactions = if (currentMonth) cache.transactions else emptyList(),
+         summary = if (currentMonth) cache.summary else Summary(0, 0, 0),
+         pending = cache.pending,
+     )
+ }
+
+ private fun updateCache(auth: AuthResponse, next: LedgerCache) {
+     store.saveLedger(auth, next)
+     cache = next
+     publish()
+ }
+
+ private fun month() = YearMonth.now(ZoneId.of("Asia/Seoul")).toString()
+
+ fun refresh() = viewModelScope.launch {
+     val auth = state.auth ?: return@launch
+     if (state.needsLogin) return@launch
+     if (connectivity.activeNetwork == null) {
+         state = state.copy(offline = true)
+         return@launch
+     }
+     if (!syncLock.tryLock()) return@launch
+     state = state.copy(syncing = true)
+     try {
+         for (entry in cache.pending.filter { it.failure == null }) {
+             try {
+                 val saved = api.addTransaction(auth.ledgerId, entry.id, entry.request)
+                 if (state.auth !== auth) return@launch
+                 val currentMonth = OffsetDateTime.parse(saved.occurredAt)
+                     .atZoneSameInstant(ZoneId.of("Asia/Seoul")).toLocalDate().let(YearMonth::from).toString()
+                 val recent = if (saved.deletedAt == null && cache.month == currentMonth) {
+                     (listOf(saved) + cache.transactions.filterNot { it.id == saved.id })
+                         .sortedByDescending { OffsetDateTime.parse(it.occurredAt).toInstant() }
+                 } else cache.transactions
+                 updateCache(auth, cache.copy(
+                     pending = cache.pending.filterNot { it.id == entry.id }, transactions = recent,
+                 ))
+             } catch (failure: HttpException) {
+                 if (state.auth !== auth) return@launch
+                 if (failure.code() !in listOf(400, 404, 409, 422)) throw failure
+                 updateCache(auth, cache.copy(pending = cache.pending.map {
+                     if (it.id == entry.id) it.copy(failure = "카테고리·결제수단과 입력값을 확인하세요.") else it
+                 }))
+             }
+         }
+         val id = auth.ledgerId
+         val currentMonth = month()
+         val categories = api.categories(id)
+         val payments = api.payments(id)
+         val transactions = api.transactions(id, currentMonth)
+         val summary = api.summary(id, currentMonth)
+         if (state.auth === auth) {
+             updateCache(auth, LedgerCache(categories, payments, transactions, summary, currentMonth, cache.pending))
+             state = state.copy(offline = false, error = null)
+         }
+     } catch (cancelled: CancellationException) {
+         throw cancelled
+     } catch (failure: Exception) {
+         if (state.auth === auth) when {
+             failure is IOException || failure is HttpException && (failure.code() >= 500 || failure.code() == 429) ->
+                 state = state.copy(offline = true)
+             failure is HttpException && failure.code() in listOf(401, 403) -> state = state.copy(needsLogin = true)
+             else -> fail(failure)
+         }
+     } finally {
+         if (state.auth === auth) state = state.copy(syncing = false)
+         syncLock.unlock()
+     }
+ }
  suspend fun savePayment(existing: PaymentMethod?, request: PaymentCreate) {
      if (existing == null) api.addPayment(ledgerId(), request)
      else api.editPayment(existing.id, PaymentEdit(request.name, request.linkedAccountId))
@@ -76,7 +236,29 @@ class MoneybookViewModel:ViewModel(){
      else api.editCategory(existing.id, CategoryEdit(name))
      refresh()
  }
- fun addTx(type:String,amount:Long,category:Long,payment:Long,merchant:String,memo:String)=viewModelScope.launch{runCatching{api.addTransaction(state.auth!!.ledgerId,TxCreate(type,amount,OffsetDateTime.now().toString(),category,payment,merchant.ifBlank{null},memo.ifBlank{null}))}.onSuccess{refresh()}.onFailure{fail(it)}}
+ fun addTx(type: String, amount: Long, category: Long, payment: Long, merchant: String, memo: String): Boolean {
+     val auth = state.auth ?: return false
+     val request = TxCreate(type, amount, OffsetDateTime.now().toString(), category, payment,
+         merchant.ifBlank { null }, memo.ifBlank { null })
+     return try {
+         val entry = PendingTransaction(UUID.randomUUID().toString(), request)
+         updateCache(auth, cache.copy(pending = cache.pending + entry))
+         refresh()
+         true
+     } catch (failure: IOException) {
+         fail(failure)
+         false
+     }
+ }
+
+ fun discardRejected(id: String) {
+     val auth = state.auth ?: return
+     try {
+         updateCache(auth, cache.copy(pending = cache.pending.filterNot { it.id == id && it.failure != null }))
+     } catch (failure: IOException) {
+         fail(failure)
+     }
+ }
  private fun fail(t:Throwable){state=state.copy(loading=false,error=t.message?:"요청에 실패했습니다.")}
 }
 
@@ -105,7 +287,11 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     } else if (browsing != null) {
         TransactionBrowse(s, vm, browsing == "calendar", { browsing = null }) { transaction = it }
     } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
-        Text("${s.auth?.nickname}님의 가계부", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("${s.auth?.nickname}님의 가계부", Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            TextButton(vm::signOut) { Text(if (s.needsLogin) "다시 로그인" else "로그아웃") }
+        }
         Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Amount("수입", s.summary.income, Color(0xFF276749))
             Amount("지출", s.summary.expense, Color(0xFFE05252))
@@ -128,12 +314,40 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             OutlinedButton({ browsing = "planning" }) { Text("예산·통계") }
         }
         OutlinedButton({ dialog = "imports" }) { Text("카드 거래 가져오기") }
+        if (s.offline || s.pending.isNotEmpty() || s.needsLogin) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val count = s.pending.count { it.failure == null }
+                val status = when {
+                    s.needsLogin -> "동기화를 계속하려면 다시 로그인하세요."
+                    s.offline -> "오프라인 · 동기화 대기 ${count}건"
+                    s.syncing -> "동기화 중 · 대기 ${count}건"
+                    else -> "동기화 대기 ${count}건"
+                }
+                Text(status, Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+                if (!s.needsLogin) TextButton({ vm.refresh() }, enabled = !s.syncing) { Text("다시 연결") }
+            }
+            if (s.offline || s.needsLogin) Text("합계와 잔액은 마지막 동기화 기준입니다.",
+                style = MaterialTheme.typography.bodySmall)
+        }
         Text("최근 내역", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (s.transactions.isEmpty()) {
+        if (s.transactions.isEmpty() && s.pending.isEmpty()) {
             Text("아직 거래가 없어요. 첫 거래를 기록해 보세요.", color = Color.Gray)
         } else {
             LazyColumn {
+                items(s.pending, key = { it.id }) { entry ->
+                    ListItem(
+                        headlineContent = { Text(entry.request.merchant ?: entry.request.memo ?: "수입·지출") },
+                        supportingContent = { Text(entry.failure ?: "기기에 저장됨 · 동기화 대기") },
+                        trailingContent = {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(won(entry.request.amount))
+                                if (entry.failure != null) TextButton({ vm.discardRejected(entry.id) }) { Text("삭제") }
+                            }
+                        },
+                    )
+                    HorizontalDivider()
+                }
                 items(s.transactions, key = { it.id }) { item ->
                     val label = when (item.type) {
                         "TRANSFER" -> "이체"
@@ -193,16 +407,22 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
 fun won(v:Long)=NumberFormat.getCurrencyInstance(Locale.KOREA).format(v)
 
 @Composable
-fun TxDialog(categories:List<Category>,payments:List<PaymentMethod>,close:()->Unit,save:(String,Long,Long,Long,String,String)->Unit) {
+fun TxDialog(categories:List<Category>,payments:List<PaymentMethod>,close:()->Unit,save:(String,Long,Long,Long,String,String)->Boolean) {
  var type by remember { mutableStateOf("EXPENSE") }; var amount by remember { mutableStateOf("") }; var merchant by remember { mutableStateOf("") }; var memo by remember { mutableStateOf("") }
+ var saveError by remember { mutableStateOf(false) }
  val cs=categories.filter { it.type==type }; var ci by remember(type) { mutableIntStateOf(0) }; var pi by remember { mutableIntStateOf(0) }
- AlertDialog(onDismissRequest=close,confirmButton={Button(onClick={if(cs.isNotEmpty()&&payments.isNotEmpty()){save(type,amount.toLongOrNull()?:0,cs[ci.coerceAtMost(cs.lastIndex)].id,payments[pi.coerceAtMost(payments.lastIndex)].id,merchant,memo);close()}},enabled=(amount.toLongOrNull()?:0)>0){Text("등록")}},dismissButton={TextButton(close){Text("취소")}},title={Text("수입·지출 등록")},text={
+ AlertDialog(onDismissRequest=close,confirmButton={Button(onClick={
+    val saved = save(type, amount.toLong(), cs[ci.coerceAtMost(cs.lastIndex)].id,
+        payments[pi.coerceAtMost(payments.lastIndex)].id, merchant, memo)
+    if (saved) close() else saveError = true
+ },enabled=(amount.toLongOrNull()?:0)>0 && cs.isNotEmpty() && payments.isNotEmpty()){Text("등록")}},dismissButton={TextButton(close){Text("취소")}},title={Text("수입·지출 등록")},text={
   LazyColumn { item {
    Row { FilterChip(type=="EXPENSE",{type="EXPENSE"},{Text("지출")}); Spacer(Modifier.width(8.dp)); FilterChip(type=="INCOME",{type="INCOME"},{Text("수입")}) }
    OutlinedTextField(amount,{amount=it.filter(Char::isDigit)},label={Text("금액")})
    Text("카테고리",modifier=Modifier.padding(top=12.dp)); cs.forEachIndexed { i,c->FilterChip(ci==i,{ci=i},{Text(c.name)},modifier=Modifier.padding(end=4.dp)) }
    Text("결제수단",modifier=Modifier.padding(top=12.dp)); payments.forEachIndexed { i,p->FilterChip(pi==i,{pi=i},{Text(p.name)},modifier=Modifier.padding(end=4.dp)) }
    OutlinedTextField(merchant,{merchant=it},label={Text("가맹점")}); OutlinedTextField(memo,{memo=it},label={Text("메모")})
+   if (saveError) Text("기기에 저장하지 못했습니다. 저장공간을 확인하세요.", color = MaterialTheme.colorScheme.error)
   } }
  })
 }

@@ -13,7 +13,7 @@ data class PaymentMethod(val id:Long,val type:String,val name:String,val balance
 data class MoneyTx(
     val id: Long, val type: String, val amount: Long, val occurredAt: String, val categoryId: Long?,
     val paymentMethodId: Long, val merchant: String?, val memo: String?, val version: Long,
-    val destinationPaymentMethodId: Long?, val feeAmount: Long
+    val destinationPaymentMethodId: Long?, val feeAmount: Long, val deletedAt: String? = null
 )
 data class Summary(val income:Long,val expense:Long,val balance:Long)
 data class DailyTotals(val date: String, val income: Long, val expense: Long, val transfers: Int, val count: Int)
@@ -92,8 +92,12 @@ interface MoneybookApi {
  @POST("api/v1/ledgers/{id}/categories") suspend fun addCategory(@Path("id") id:Long,@Body body:CategoryCreate):Category
  @GET("api/v1/ledgers/{id}/payment-methods") suspend fun payments(@Path("id") id:Long):List<PaymentMethod>
  @POST("api/v1/ledgers/{id}/payment-methods") suspend fun addPayment(@Path("id") id:Long,@Body body:PaymentCreate):PaymentMethod
- @GET("api/v1/ledgers/{id}/transactions") suspend fun transactions(@Path("id") id:Long):List<MoneyTx>
- @POST("api/v1/ledgers/{id}/transactions") suspend fun addTransaction(@Path("id") id:Long,@Body body:TxCreate):MoneyTx
+ @GET("api/v1/ledgers/{id}/transactions") suspend fun transactions(
+     @Path("id") id: Long, @Query("month") month: String
+ ): List<MoneyTx>
+ @POST("api/v1/ledgers/{id}/transactions") suspend fun addTransaction(
+     @Path("id") id: Long, @Header("Idempotency-Key") clientId: String, @Body body: TxCreate
+ ): MoneyTx
  @GET("api/v1/ledgers/{id}/summary") suspend fun summary(@Path("id") id:Long,@Query("month") month:String):Summary
 }
 object ApiFactory {

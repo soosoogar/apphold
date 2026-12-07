@@ -79,9 +79,9 @@ public class ReceiptController {
             if (d.paymentMethodId() == null || request.categoryId() == null) {
                 throw new IllegalArgumentException("카테고리와 결제수단을 선택하세요.");
             }
-            var t = transactionController.add(ledger, new TransactionController.Request(
+            var t = transactionController.addToLockedLedger(ledger, new TransactionController.Request(
                     MoneyTransaction.Type.EXPENSE, d.amount(), d.occurredAt(), request.categoryId(),
-                    d.paymentMethodId(), d.merchant(), null), auth);
+                    d.paymentMethodId(), d.merchant(), null));
             t.source = source.name();
             transactionId = t.id;
         } else if (findCandidates(ledger, d).stream().noneMatch(c -> c.id().equals(request.existingTransactionId()))) {

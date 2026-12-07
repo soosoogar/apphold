@@ -49,13 +49,23 @@ import org.springframework.web.server.ResponseStatusException;
  }
  @PostMapping("/ledgers/{ledger}/transactions")
  @Transactional
- public MoneyTransaction add(@PathVariable Long ledger, @Valid @RequestBody Request r, Authentication a) {
+ public MoneyTransaction add(@PathVariable Long ledger, @Valid @RequestBody Request r,
+                             @RequestHeader(value = "Idempotency-Key", required = false) UUID clientId, Authentication a) {
   access.lock(ledger,a);
-  return addToLockedLedger(ledger, r);
+  if (clientId != null) {
+   var previous = txs.findByLedgerIdAndClientId(ledger, clientId);
+   if (previous.isPresent()) return previous.get();
+  }
+  return addToLockedLedger(ledger, r, clientId);
  }
 
  MoneyTransaction addToLockedLedger(Long ledger, Request r) {
+  return addToLockedLedger(ledger, r, null);
+ }
+
+ private MoneyTransaction addToLockedLedger(Long ledger, Request r, UUID clientId) {
   var transaction = new MoneyTransaction(ledger,r.type(),r.amount(),r.occurredAt(),r.categoryId(),r.paymentMethodId(),r.merchant(),r.memo());
+  transaction.clientId = clientId;
   updateStandard(transaction, r);
   return txs.save(transaction);
  }
