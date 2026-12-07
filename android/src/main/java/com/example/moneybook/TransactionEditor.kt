@@ -25,6 +25,7 @@ private val editTime = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResol
 @Composable
 internal fun TransactionEditor(state: UiState, vm: MoneybookViewModel, detail: TransactionDetail?, close: () -> Unit) {
     val original = detail?.transaction
+    val hasSettlement = detail?.hasSettlement == true
     val transfer = original == null || original.type == "TRANSFER"
     val scope = rememberCoroutineScope()
     val initialTime = remember(original?.id) {
@@ -78,13 +79,14 @@ internal fun TransactionEditor(state: UiState, vm: MoneybookViewModel, detail: T
             ) {
                 if (!transfer) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(type == "EXPENSE", { type = "EXPENSE"; category = null }, { Text("지출") }, enabled = !saving)
-                        FilterChip(type == "INCOME", { type = "INCOME"; category = null }, { Text("수입") }, enabled = !saving)
+                        FilterChip(type == "EXPENSE", { type = "EXPENSE"; category = null }, { Text("지출") }, enabled = !saving && !hasSettlement)
+                        FilterChip(type == "INCOME", { type = "INCOME"; category = null }, { Text("수입") }, enabled = !saving && !hasSettlement)
                     }
                 }
                 OutlinedTextField(amount, { amount = it.filter { ch -> ch in '0'..'9' } },
                     label = { Text(if (transfer) "이체 원금 (원)" else "금액 (원)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, enabled = !saving)
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
+                    enabled = !saving && !hasSettlement)
                 if (transfer) {
                     OutlinedTextField(fee, { fee = it.filter { ch -> ch in '0'..'9' } },
                         label = { Text("수수료 (원)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

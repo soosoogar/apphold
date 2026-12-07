@@ -30,13 +30,16 @@ public class SharedLedgerController {
     private final LedgerAccess access;
     private final DefaultCategories categories;
     private final JdbcTemplate jdbc;
+    private final SettlementGuards settlements;
     private final SecureRandom random = new SecureRandom();
 
-    public SharedLedgerController(LedgerRepository ledgers, LedgerAccess access, DefaultCategories categories, JdbcTemplate jdbc) {
+    public SharedLedgerController(LedgerRepository ledgers, LedgerAccess access, DefaultCategories categories,
+                                  JdbcTemplate jdbc, SettlementGuards settlements) {
         this.ledgers = ledgers;
         this.access = access;
         this.categories = categories;
         this.jdbc = jdbc;
+        this.settlements = settlements;
     }
 
     public enum InviteRole { EDITOR, VIEWER }
@@ -127,6 +130,7 @@ public class SharedLedgerController {
     public void changeRole(@PathVariable long id, @PathVariable long member,
                            @Valid @RequestBody Permissions request, Authentication auth) {
         requireShared(access.lockOwner(id, auth));
+        if (request.role() == InviteRole.VIEWER) settlements.requireNoOutstandingShare(id, member);
         if (jdbc.update("update ledger_members set role=? where ledger_id=? and member_id=?",
                 request.role().name(), id, member) == 0) throw new NoSuchElementException("멤버를 찾을 수 없습니다.");
     }
@@ -135,6 +139,7 @@ public class SharedLedgerController {
     @Transactional
     public void remove(@PathVariable long id, @PathVariable long member, Authentication auth) {
         requireShared(access.lockOwner(id, auth));
+        settlements.requireNoOutstandingShare(id, member);
         jdbc.update("delete from ledger_members where ledger_id=? and member_id=?", id, member);
     }
 

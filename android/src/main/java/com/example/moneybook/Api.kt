@@ -28,7 +28,7 @@ data class TransactionDetail(
     val destinationPaymentName: String?,
     val debitAccountName: String?,
     val categoryName: String?,
-    val receipts: List<LinkedReceipt>
+    val receipts: List<LinkedReceipt>, val hasSettlement: Boolean = false
 )
 data class CategoryCreate(val type:String,val name:String,val icon:String="label",val color:String="#4F7664")
 data class PaymentCreate(val type:String,val name:String,val balance:Long,val linkedAccountId:Long? = null)
@@ -46,6 +46,14 @@ interface MoneybookApi {
  @GET("api/v1/ledgers") suspend fun ledgers(): List<LedgerChoice>
  @GET("api/v1/ledgers/{id}/transaction-audit")
  suspend fun transactionAudit(@Path("id") id: Long, @Query("before") before: Long?): AuditPage
+ @GET("api/v1/ledgers/{id}/settlements") suspend fun settlements(@Path("id") id: Long): List<SettlementPlan>
+ @POST("api/v1/ledgers/{id}/settlements")
+ suspend fun createSettlement(@Path("id") id: Long, @Body request: SettlementCreate): SettlementPlan
+ @PUT("api/v1/ledgers/{id}/settlements/{plan}/shares/{member}/status")
+ suspend fun settlementStatus(@Path("id") id: Long, @Path("plan") plan: Long, @Path("member") member: Long,
+                              @Body request: Map<String, String>): Unit
+ @DELETE("api/v1/ledgers/{id}/settlements/{plan}")
+ suspend fun cancelSettlement(@Path("id") id: Long, @Path("plan") plan: Long): Unit
  @POST("api/v1/ledgers/shared") suspend fun createShared(@Body request: Map<String, String>): LedgerChoice
  @POST("api/v1/ledgers/join") suspend fun joinShared(@Body request: Map<String, String>): LedgerChoice
  @POST("api/v1/ledgers/{id}/invitations")

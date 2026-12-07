@@ -11,10 +11,11 @@ import org.springframework.web.server.ResponseStatusException;
  private final ReceiptRepository receipts;
  private final JdbcTemplate jdbc;
  private final TransactionAudit audit;
+ private final SettlementGuards settlements;
 
  public TransactionController(TransactionRepository txs, PaymentMethodRepository payments,
                               CategoryRepository categories, LedgerAccess access, ReceiptRepository receipts,
-                              JdbcTemplate jdbc, TransactionAudit audit) {
+                              JdbcTemplate jdbc, TransactionAudit audit, SettlementGuards settlements) {
   this.txs = txs;
   this.payments = payments;
   this.categories = categories;
@@ -22,6 +23,7 @@ import org.springframework.web.server.ResponseStatusException;
   this.receipts = receipts;
   this.jdbc = jdbc;
   this.audit = audit;
+  this.settlements = settlements;
  }
  public record Request(@NotNull MoneyTransaction.Type type,@Positive long amount,@NotNull OffsetDateTime occurredAt,@NotNull Long categoryId,@NotNull Long paymentMethodId,@Size(max=100) String merchant,@Size(max=500) String memo){}
  public record Summary(long income,long expense,long balance){}
@@ -33,14 +35,14 @@ import org.springframework.web.server.ResponseStatusException;
  public record ReceiptDetails(Long id, String merchant, long amount, OffsetDateTime occurredAt, String source) {}
  public record Detail(MoneyTransaction transaction, String paymentName, String destinationPaymentName,
                       String debitAccountName, String categoryName,
-                      List<ReceiptDetails> receipts) {}
+                      List<ReceiptDetails> receipts, boolean hasSettlement) {}
 
  @GetMapping("/transactions/{id}")
  @Transactional(readOnly = true)
  public Detail detail(@PathVariable Long id, Authentication auth) {
   var transaction = txs.findById(id).filter(t -> t.deletedAt == null)
       .orElseThrow(() -> new NoSuchElementException("거래를 찾을 수 없습니다."));
-  access.require(transaction.ledgerId, auth);
+  var ledger = access.require(transaction.ledgerId, auth);
   var paymentName = payments.findByIdAndLedgerId(transaction.paymentMethodId, transaction.ledgerId)
       .map(p -> p.name).orElse(null);
   var categoryName = transaction.categoryId == null ? null :
@@ -51,7 +53,8 @@ import org.springframework.web.server.ResponseStatusException;
       .map(r -> new ReceiptDetails(r.id, r.merchant, r.amount, r.occurredAt, r.source)).toList();
   var debitAccount = transaction.debitAccountId == null ? null :
       payments.findByIdAndLedgerId(transaction.debitAccountId, transaction.ledgerId).map(p -> p.name).orElse(null);
-  return new Detail(transaction, paymentName, destination, debitAccount, categoryName, linkedReceipts);
+  return new Detail(transaction, paymentName, destination, debitAccount, categoryName, linkedReceipts,
+      ledger.shared && settlements.hasPlan(id));
  }
  @PostMapping("/ledgers/{ledger}/transactions")
  @Transactional
@@ -88,6 +91,9 @@ import org.springframework.web.server.ResponseStatusException;
   checkVersion(transaction, request.version());
   if (transaction.type == MoneyTransaction.Type.TRANSFER) {
    throw new IllegalArgumentException("이체 수정 화면을 사용하세요.");
+  }
+  if (transaction.type != request.transaction().type() || transaction.amount != request.transaction().amount()) {
+   settlements.requireUnsettledTransaction(transaction);
   }
   var before = audit.capture(transaction);
   applyTransaction(transaction, true);
@@ -266,6 +272,7 @@ import org.springframework.web.server.ResponseStatusException;
   var transaction = lockTransaction(id, auth);
   if (transaction.deletedAt != null) return;
   if (version != null) checkVersion(transaction, version);
+  settlements.requireUnsettledTransaction(transaction);
   var before = audit.capture(transaction);
   applyTransaction(transaction, true);
   transaction.deletedAt = OffsetDateTime.now();

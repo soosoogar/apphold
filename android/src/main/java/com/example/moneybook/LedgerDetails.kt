@@ -50,6 +50,7 @@ internal fun localTime(timestamp: String): String =
 
 @Composable
 internal fun TransactionDetails(item: MoneyTx, state: UiState, vm: MoneybookViewModel, close: () -> Unit,
+                                settle: (MoneyTx) -> Unit,
                                 edit: (TransactionDetail) -> Unit) {
     val id = item.id
     var detail by remember(id) { mutableStateOf<TransactionDetail?>(null) }
@@ -148,6 +149,10 @@ internal fun TransactionDetails(item: MoneyTx, state: UiState, vm: MoneybookView
                         }
                         data.categoryName?.let { Text("카테고리 · $it") }
                         transaction.memo?.takeIf(String::isNotBlank)?.let { Text("메모 · $it") }
+                        if (data.hasSettlement) Text("정산이 연결된 지출입니다. 정산 화면에서 분담을 확인하세요.")
+                        else if (state.ledger?.shared == true && state.canWrite && !cached && transaction.type == "EXPENSE") {
+                            OutlinedButton({ settle(transaction) }, enabled = change == null) { Text("정산 만들기") }
+                        }
                         HorizontalDivider()
                         if (cached) Text("기기에 저장된 거래입니다. 연결 자료는 온라인에서 확인할 수 있습니다.")
                         else {
@@ -174,7 +179,9 @@ internal fun TransactionDetails(item: MoneyTx, state: UiState, vm: MoneybookView
         dismissButton = {
             Row {
                 TextButton(onClick = close) { Text("닫기") }
-                if (state.canWrite && detail != null) TextButton({ confirmDelete = true }, enabled = change == null) { Text("삭제") }
+                if (state.canWrite && detail != null && detail?.hasSettlement != true) {
+                    TextButton({ confirmDelete = true }, enabled = change == null) { Text("삭제") }
+                }
             }
         }
     )

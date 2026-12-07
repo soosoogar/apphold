@@ -118,6 +118,11 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
  suspend fun createInvite(id: Long, role: String) = api.invite(id, mapOf("role" to role))
  suspend fun participants(id: Long) = api.participants(id)
  internal suspend fun transactionAudit(id: Long, before: Long?) = api.transactionAudit(id, before)
+ internal suspend fun settlements(ledger: Long) = api.settlements(ledger)
+ internal suspend fun createSettlement(ledger: Long, request: SettlementCreate) = api.createSettlement(ledger, request)
+ internal suspend fun updateSettlement(ledger: Long, plan: Long, member: Long, step: String) =
+     api.settlementStatus(ledger, plan, member, mapOf("step" to step))
+ internal suspend fun cancelSettlement(ledger: Long, plan: Long) = api.cancelSettlement(ledger, plan)
  suspend fun changeRole(id: Long, member: Long, role: String) = api.updateRole(id, member, mapOf("role" to role))
  suspend fun removeParticipant(id: Long, member: Long) = api.removeParticipant(id, member)
 
@@ -279,7 +284,8 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
          val changed = when (failure.code()) {
              409 -> entry.copy(conflict = true, server = latestTransaction(transaction.id))
              404 -> entry.copy(conflict = true)
-             400, 422 -> entry.copy(failure = "카테고리·결제수단과 입력값을 확인하세요.")
+             400 -> entry.copy(failure = "카테고리·결제수단과 입력값을 확인하세요.")
+             422 -> entry.copy(failure = "정산이 연결돼 금액 변경이나 삭제를 반영하지 못했습니다.")
              else -> throw failure
          }
          if (state.auth === auth) updateCache(auth, cache.copy(changes = cache.changes.map {
@@ -440,6 +446,7 @@ class MainActivity:ComponentActivity(){override fun onCreate(savedInstanceState:
 fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var dialog by remember { mutableStateOf<String?>(null) }
     var transaction by remember { mutableStateOf<MoneyTx?>(null) }
+    var settlementTarget by remember { mutableStateOf<MoneyTx?>(null) }
     var conflictId by remember { mutableStateOf<String?>(null) }
     var receiptReviewId by remember { mutableStateOf<String?>(null) }
     var ledgerPicker by remember { mutableStateOf(false) }
@@ -451,6 +458,8 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         PlanningScreen(s, vm) { browsing = null; vm.refresh() }
     } else if (browsing == "audit") {
         TransactionAuditScreen(checkNotNull(s.ledger), vm) { browsing = null }
+    } else if (browsing == "settlements") {
+        SettlementScreen(s, vm) { browsing = null }
     } else if (browsing != null) {
         TransactionBrowse(s, vm, browsing == "calendar", { browsing = null }) { transaction = it }
     } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
@@ -489,7 +498,10 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ dialog = "imports" }, enabled = s.canWrite) { Text("카드 거래 가져오기") }
-            if (s.ledger?.shared == true) OutlinedButton({ browsing = "audit" }) { Text("감사 로그") }
+            if (s.ledger?.shared == true) {
+                OutlinedButton({ browsing = "audit" }) { Text("감사 로그") }
+                OutlinedButton({ browsing = "settlements" }) { Text("정산") }
+            }
         }
         if (s.offline || s.pending.isNotEmpty() || s.changes.isNotEmpty() || s.needsLogin) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -605,9 +617,18 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         "transfer" -> TransactionEditor(s, vm, null) { dialog = null }
     }
     transaction?.let { item ->
-        TransactionDetails(item, s, vm, { transaction = null }) { details ->
+        TransactionDetails(item, s, vm, { transaction = null }, { target ->
+            transaction = null
+            settlementTarget = target
+        }) { details ->
             transaction = null
             edit = details
+        }
+    }
+    settlementTarget?.let { target ->
+        SettlementForm(target, s, vm, { settlementTarget = null }) {
+            settlementTarget = null
+            browsing = "settlements"
         }
     }
     s.changes.firstOrNull { it.id == conflictId }?.let { change ->
