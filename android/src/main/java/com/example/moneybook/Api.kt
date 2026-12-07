@@ -8,6 +8,9 @@ import java.time.OffsetDateTime
 
 data class AuthRequest(val email:String,val password:String,val nickname:String?=null)
 data class AuthResponse(val accessToken:String,val memberId:Long,val ledgerId:Long,val nickname:String)
+data class LedgerChoice(val id: Long, val name: String, val shared: Boolean, val role: String)
+data class LedgerInvite(val code: String, val expiresAt: String, val role: String)
+data class LedgerParticipant(val id: Long, val nickname: String, val role: String)
 data class Category(val id:Long,val type:String,val name:String)
 data class PaymentMethod(val id:Long,val type:String,val name:String,val balance:Long,val linkedAccountId:Long?)
 data class MoneyTx(
@@ -40,6 +43,16 @@ data class TransferRequest(
 data class TransferEdit(val transfer: TransferRequest, val version: Long)
 
 interface MoneybookApi {
+ @GET("api/v1/ledgers") suspend fun ledgers(): List<LedgerChoice>
+ @POST("api/v1/ledgers/shared") suspend fun createShared(@Body request: Map<String, String>): LedgerChoice
+ @POST("api/v1/ledgers/join") suspend fun joinShared(@Body request: Map<String, String>): LedgerChoice
+ @POST("api/v1/ledgers/{id}/invitations")
+ suspend fun invite(@Path("id") id: Long, @Body request: Map<String, String>): LedgerInvite
+ @GET("api/v1/ledgers/{id}/members") suspend fun participants(@Path("id") id: Long): List<LedgerParticipant>
+ @PUT("api/v1/ledgers/{id}/members/{member}")
+ suspend fun updateRole(@Path("id") id: Long, @Path("member") member: Long, @Body request: Map<String, String>): Unit
+ @DELETE("api/v1/ledgers/{id}/members/{member}")
+ suspend fun removeParticipant(@Path("id") id: Long, @Path("member") member: Long): Unit
  @PUT("api/v1/ledgers/{id}/recurring-rules/{rule}")
  suspend fun editRecurring(@Path("id") id: Long, @Path("rule") rule: Long, @Body request: RecurringRequest): Unit
  @DELETE("api/v1/ledgers/{id}/recurring-rules/{rule}")

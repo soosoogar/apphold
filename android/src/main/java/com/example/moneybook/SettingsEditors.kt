@@ -13,7 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun CategoryList(categories: List<Category>, close: () -> Unit, add: () -> Unit, edit: (Category) -> Unit) {
+internal fun CategoryList(categories: List<Category>, canWrite: Boolean, close: () -> Unit, add: () -> Unit, edit: (Category) -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         title = { Text("카테고리 관리") },
@@ -24,13 +24,13 @@ internal fun CategoryList(categories: List<Category>, close: () -> Unit, add: ()
                     ListItem(
                         headlineContent = { Text(category.name) },
                         supportingContent = { Text(if (category.type == "INCOME") "수입" else "지출") },
-                        trailingContent = { TextButton({ edit(category) }) { Text("${category.name} 편집") } }
+                        trailingContent = { if (canWrite) TextButton({ edit(category) }) { Text("${category.name} 편집") } }
                     )
                     HorizontalDivider()
                 }
             }
         },
-        confirmButton = { Button(add) { Text("카테고리 추가") } },
+        confirmButton = { if (canWrite) Button(add) { Text("카테고리 추가") } },
         dismissButton = { TextButton(close) { Text("닫기") } }
     )
 }

@@ -112,7 +112,7 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
             if (loading || acting) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (!loading) when (tab) {
                 0 -> {
-                    Button({ editing = null; adding = true }) { Text("예산 설정") }
+                    if (state.canWrite) Button({ editing = null; adding = true }) { Text("예산 설정") }
                     if (budgets.isEmpty()) Text("설정된 예산이 없습니다.")
                     budgets.forEach { budget ->
                         val ratio = budget.used.toDouble() / budget.amount
@@ -128,7 +128,7 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
                                 Text("사용액 ${won(budget.used)} / ${won(budget.amount)}")
                                 LinearProgressIndicator(progress = { ratio.coerceIn(0.0, 1.0).toFloat() }, Modifier.fillMaxWidth())
                                 Text("${percent(ratio * 100)} · $status · 경고 기준 ${budget.warningPercent}%")
-                                TextButton({ editing = budget; adding = true }) { Text("예산 수정") }
+                                if (state.canWrite) TextButton({ editing = budget; adding = true }) { Text("예산 수정") }
                             }
                         }
                     }
@@ -142,7 +142,7 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
                 }
                 else -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button({ editingRule = null; adding = true }) { Text("반복 거래 추가") }
+                        if (state.canWrite) Button({ editingRule = null; adding = true }) { Text("반복 거래 추가") }
                         TextButton({ revision++ }) { Text("새로고침") }
                     }
                     if (rules.isEmpty()) Text("등록한 반복 거래가 없습니다.")
@@ -156,7 +156,7 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
                                 Text("${if (rule.type == "INCOME") "수입" else "지출"} ${won(rule.amount)} · $cadence")
                                 Text(if (completed) "종료" else "다음 실행일 ${rule.nextDate}")
                                 Text(modeNames[rule.mode].orEmpty() + if (due && rule.mode == "CONFIRM") " · 확인 대기" else "")
-                                Row {
+                                if (state.canWrite) Row {
                                     if (due && rule.mode == "CONFIRM") {
                                         Button({ action { vm.confirmRecurring(rule) } }, enabled = !acting) { Text("이번 거래 등록") }
                                     }
@@ -164,7 +164,7 @@ internal fun PlanningScreen(state: UiState, vm: MoneybookViewModel, close: () ->
                                         Text(if (rule.active) "일시정지" else "재개")
                                     }
                                 }
-                                Row {
+                                if (state.canWrite) Row {
                                     TextButton({ editingRule = rule; adding = true }, enabled = !acting) { Text("편집") }
                                     TextButton({ removing = rule }, enabled = !acting) { Text("삭제") }
                                 }

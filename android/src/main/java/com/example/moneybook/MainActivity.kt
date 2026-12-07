@@ -36,6 +36,7 @@ import java.util.UUID
 
 data class UiState(
     val auth: AuthResponse? = null,
+    val ledger: LedgerChoice? = null,
     val categories: List<Category> = emptyList(),
     val payments: List<PaymentMethod> = emptyList(),
     val transactions: List<MoneyTx> = emptyList(),
@@ -47,13 +48,16 @@ data class UiState(
     val syncing: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
-)
+) {
+    val canWrite get() = ledger?.role != "VIEWER"
+}
 
 class MoneybookViewModel(application: Application) : AndroidViewModel(application) {
  var state by mutableStateOf(UiState())
      private set
  private val store = OfflineStore(application)
  private var cache = LedgerCache()
+ private var personal: AuthResponse? = null
  @Volatile private var token: String? = null
  private val api = ApiFactory.create { token }
  private val syncLock = Mutex()
@@ -91,10 +95,34 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
  }
 
  private fun openSession(auth: AuthResponse) {
-     cache = store.ledger(auth)
+     personal = auth
      token = auth.accessToken.takeIf(String::isNotBlank)
-     state = UiState(auth = auth, needsLogin = token == null, offline = connectivity.activeNetwork == null)
+     activate(personalChoice(auth))
+ }
+
+ private fun personalChoice(auth: AuthResponse) = LedgerChoice(auth.ledgerId, "개인 가계부", false, "OWNER")
+
+ private fun activate(ledger: LedgerChoice) {
+     val auth = checkNotNull(personal).copy(ledgerId = ledger.id)
+     val scopedCache = store.ledger(auth)
+     cache = scopedCache
+     CardInbox.selectLedger(getApplication(), auth.ledgerId)
+     state = UiState(auth = auth, ledger = ledger, needsLogin = token == null, offline = connectivity.activeNetwork == null)
      publish()
+ }
+
+ suspend fun availableLedgers() = api.ledgers()
+ fun personalLedger() = personalChoice(checkNotNull(personal))
+ suspend fun createShared(name: String) = api.createShared(mapOf("name" to name))
+ suspend fun joinShared(code: String) = api.joinShared(mapOf("code" to code))
+ suspend fun createInvite(id: Long, role: String) = api.invite(id, mapOf("role" to role))
+ suspend fun participants(id: Long) = api.participants(id)
+ suspend fun changeRole(id: Long, member: Long, role: String) = api.updateRole(id, member, mapOf("role" to role))
+ suspend fun removeParticipant(id: Long, member: Long) = api.removeParticipant(id, member)
+
+ fun selectLedger(ledger: LedgerChoice) {
+     activate(ledger)
+     refresh(wait = true)
  }
 
  fun authenticate(email: String, password: String, nickname: String, signup: Boolean) = viewModelScope.launch {
@@ -104,7 +132,7 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
              else api.login(AuthRequest(email, password))
          store.saveSession(auth)
          openSession(auth)
-         refresh()
+         refresh(wait = true)
      } catch (cancelled: CancellationException) {
          throw cancelled
      } catch (failure: Exception) {
@@ -114,7 +142,9 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
 
  fun signOut() {
      store.clearSession()
+     CardInbox.selectLedger(getApplication(), 0)
      token = null
+     personal = null
      cache = LedgerCache()
      state = UiState()
  }
@@ -138,17 +168,29 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
 
  private fun month() = YearMonth.now(ZoneId.of("Asia/Seoul")).toString()
 
- fun refresh() = viewModelScope.launch {
+ fun refresh(wait: Boolean = false) = viewModelScope.launch {
      val auth = state.auth ?: return@launch
      if (state.needsLogin) return@launch
      if (connectivity.activeNetwork == null) {
          state = state.copy(offline = true)
          return@launch
      }
-     if (!syncLock.tryLock()) return@launch
-     state = state.copy(syncing = true)
+     if (wait) syncLock.lock() else if (!syncLock.tryLock()) return@launch
      try {
-         for (entry in cache.pending.filter { it.ready }) {
+         if (state.auth !== auth) return@launch
+         state = state.copy(syncing = true)
+         if (state.ledger?.shared == true) {
+             val current = api.ledgers().find { it.id == auth.ledgerId }
+             if (state.auth !== auth) return@launch
+             if (current == null) {
+                 selectLedger(personalChoice(checkNotNull(personal)))
+                 state = state.copy(error = "공유 가계부 접근 권한이 변경됐습니다.")
+                 return@launch
+             }
+             state = state.copy(ledger = current)
+         }
+         for (entry in cache.pending.filter { state.canWrite && it.ready }) {
+             if (state.auth !== auth) return@launch
              try {
                  val saved = when {
                      entry.transfer != null -> api.addTransfer(auth.ledgerId, entry.transfer, entry.id)
@@ -175,7 +217,7 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
                  }))
              }
          }
-         for (entry in cache.changes.filter { it.ready }) {
+         for (entry in cache.changes.filter { state.canWrite && it.ready }) {
              if (state.auth !== auth) return@launch
              synchronizeChange(auth, entry)
          }
@@ -252,6 +294,7 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
  }
 
  private fun enqueueChange(change: TransactionChange) {
+     check(state.canWrite)
      val auth = checkNotNull(state.auth)
      check(cache.changes.none { it.original.id == change.original.id }) { "이미 동기화 대기 중인 거래입니다." }
      updateCache(auth, cache.copy(changes = cache.changes + change))
@@ -297,8 +340,8 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
  internal suspend fun addRecurring(rule: RecurringRequest) = api.addRecurring(ledgerId(), rule)
  internal suspend fun editRecurring(id: Long, rule: RecurringRequest) = api.editRecurring(ledgerId(), id, rule)
  internal suspend fun deleteRecurring(id: Long) = api.deleteRecurring(ledgerId(), id)
- internal suspend fun alerts(after: Long) = api.alerts(ledgerId(), after)
- internal suspend fun registerPush(token: String) = api.registerPush(ledgerId(), mapOf("token" to token))
+ internal suspend fun alerts(ledger: Long, after: Long) = api.alerts(ledger, after)
+ internal suspend fun registerPush(ledger: Long, token: String) = api.registerPush(ledger, mapOf("token" to token))
  internal suspend fun recurringState(rule: RecurringRule, active: Boolean) =
      api.recurringState(ledgerId(), rule.id, mapOf("active" to active))
  internal suspend fun confirmRecurring(rule: RecurringRule) {
@@ -340,6 +383,7 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
  }
 
  private fun enqueueCreation(entry: PendingTransaction) {
+     check(state.canWrite)
      val auth = checkNotNull(state.auth)
      if (cache.pending.none { it.id == entry.id }) {
          updateCache(auth, cache.copy(pending = cache.pending + entry))
@@ -354,7 +398,7 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
      refresh()
  }
  fun addTx(type: String, amount: Long, category: Long, payment: Long, merchant: String, memo: String): Boolean {
-     if (state.auth == null) return false
+     if (state.auth == null || !state.canWrite) return false
      val request = TxCreate(type, amount, OffsetDateTime.now().toString(), category, payment,
          merchant.ifBlank { null }, memo.ifBlank { null })
      return try {
@@ -382,9 +426,10 @@ class MainActivity:ComponentActivity(){override fun onCreate(savedInstanceState:
 
 @Composable fun MoneybookApp(vm:MoneybookViewModel= viewModel()) {
     val s = vm.state
-    s.auth?.let { ReceivePlanningAlerts(it.ledgerId, vm) }
+    if (s.ledger?.shared != true) s.auth?.let { ReceivePlanningAlerts(it.ledgerId, vm) }
     Surface(Modifier.fillMaxSize()) {
-        if (s.auth == null) LoginScreen(s.loading, s.error, vm::authenticate) else HomeScreen(s, vm)
+        if (s.auth == null) LoginScreen(s.loading, s.error, vm::authenticate)
+        else key(s.auth.memberId, s.auth.ledgerId) { HomeScreen(s, vm) }
     }
 }
 
@@ -396,6 +441,7 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
     var transaction by remember { mutableStateOf<MoneyTx?>(null) }
     var conflictId by remember { mutableStateOf<String?>(null) }
     var receiptReviewId by remember { mutableStateOf<String?>(null) }
+    var ledgerPicker by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf<TransactionDetail?>(null) }
     var paymentEdit by remember { mutableStateOf<PaymentMethod?>(null) }
     var categoryEdit by remember { mutableStateOf<Category?>(null) }
@@ -406,9 +452,16 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
         TransactionBrowse(s, vm, browsing == "calendar", { browsing = null }) { transaction = it }
     } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("${s.auth?.nickname}님의 가계부", Modifier.weight(1f),
+            Text(if (s.ledger?.shared == true) s.ledger.name else "${s.auth?.nickname}님의 가계부", Modifier.weight(1f),
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             TextButton(vm::signOut) { Text(if (s.needsLogin) "다시 로그인" else "로그아웃") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ ledgerPicker = true }) { Text("가계부 전환") }
+            s.ledger?.takeIf { it.shared }?.let {
+                Text("공유 · ${ledgerRole(it.role)}", color = MaterialTheme.colorScheme.primary)
+                TextButton({ vm.refresh() }, enabled = !s.syncing && !s.needsLogin) { Text("새로고침") }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Amount("수입", s.summary.income, Color(0xFF276749))
@@ -416,22 +469,22 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             Amount("수입−지출", s.summary.balance, Color.DarkGray)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ dialog = "tx" }, enabled = s.categories.isNotEmpty() && s.payments.isNotEmpty()) {
+            Button({ dialog = "tx" }, enabled = s.canWrite && s.categories.isNotEmpty() && s.payments.isNotEmpty()) {
                 Text("수입·지출 등록")
             }
             OutlinedButton({ dialog = "payments" }) { Text("결제수단") }
             OutlinedButton({ dialog = "category" }) { Text("카테고리") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ dialog = "receipt" }) { Text("영수증 등록") }
-            OutlinedButton({ dialog = "transfer" }) { Text("이체 등록") }
+            OutlinedButton({ dialog = "receipt" }, enabled = s.canWrite) { Text("영수증 등록") }
+            OutlinedButton({ dialog = "transfer" }, enabled = s.canWrite) { Text("이체 등록") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ browsing = "calendar" }) { Text("캘린더") }
             OutlinedButton({ browsing = "search" }) { Text("거래 검색") }
             OutlinedButton({ browsing = "planning" }) { Text("예산·통계") }
         }
-        OutlinedButton({ dialog = "imports" }) { Text("카드 거래 가져오기") }
+        OutlinedButton({ dialog = "imports" }, enabled = s.canWrite) { Text("카드 거래 가져오기") }
         if (s.offline || s.pending.isNotEmpty() || s.changes.isNotEmpty() || s.needsLogin) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val count = s.pending.count { it.ready } + s.changes.count { it.ready }
@@ -528,15 +581,16 @@ fun HomeScreen(s: UiState, vm: MoneybookViewModel) {
             }
         }
     }
+    if (ledgerPicker) SharedLedgerPicker(s, vm) { ledgerPicker = false }
     when (dialog) {
         "receipt" -> ReceiptScreen(s, vm) { dialog = null }
         "imports" -> CardImportScreen(s, vm) { dialog = null }
-        "payments" -> PaymentBalances(s.payments, { dialog = null }, { paymentEdit = null; dialog = "payment" }) {
+        "payments" -> PaymentBalances(s.payments, s.canWrite, { dialog = null }, { paymentEdit = null; dialog = "payment" }) {
             paymentEdit = it
             dialog = "payment"
         }
         "payment" -> PaymentEditor(s.payments, paymentEdit, vm) { dialog = "payments" }
-        "category" -> CategoryList(s.categories, { dialog = null }, { categoryEdit = null; dialog = "category-editor" }) {
+        "category" -> CategoryList(s.categories, s.canWrite, { dialog = null }, { categoryEdit = null; dialog = "category-editor" }) {
             categoryEdit = it
             dialog = "category-editor"
         }

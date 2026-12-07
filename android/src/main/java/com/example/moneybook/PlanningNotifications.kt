@@ -99,12 +99,12 @@ internal fun ReceivePlanningAlerts(ledger: Long, vm: MoneybookViewModel) {
                                 }
                             }
                             if (token != null && token != registered) {
-                                vm.registerPush(token)
+                                vm.registerPush(ledger, token)
                                 registered = token
                             }
                         } else if (BuildConfig.DEBUG) {
                             // Local emulator verification without a Firebase project.
-                            for (alert in vm.alerts(prefs.getLong(cursor, 0))) {
+                            for (alert in vm.alerts(ledger, prefs.getLong(cursor, 0))) {
                                 notify(context, alert.id, alert.title, alert.body)
                                 prefs.edit().putLong(cursor, alert.id).apply()
                             }

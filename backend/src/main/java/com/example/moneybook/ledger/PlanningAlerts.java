@@ -6,12 +6,14 @@ import jakarta.validation.constraints.*;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.*;
 import java.util.*;
@@ -41,7 +43,9 @@ class PlanningAlertController {
 
     @PutMapping("/device")
     public void register(@PathVariable Long ledger, @Valid @RequestBody Device device, Authentication auth) {
-        access.require(ledger, auth);
+        if (access.require(ledger, auth).shared) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "개인 가계부의 알림만 등록할 수 있습니다.");
+        }
         jdbc.update("""
                 insert into push_devices(token,ledger_id,after_id)
                 values(?,?,coalesce((select max(id) from planning_alerts),0))

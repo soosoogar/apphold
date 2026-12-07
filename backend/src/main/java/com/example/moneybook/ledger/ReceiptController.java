@@ -17,17 +17,15 @@ import java.util.*;
 @RequestMapping("/api/v1/ledgers/{ledger}/receipts")
 public class ReceiptController {
     private final LedgerAccess access;
-    private final LedgerRepository ledgers;
     private final ReceiptRepository receipts;
     private final TransactionRepository transactions;
     private final PaymentMethodRepository payments;
     private final TransactionController transactionController;
 
-    public ReceiptController(LedgerAccess access, LedgerRepository ledgers, ReceiptRepository receipts,
+    public ReceiptController(LedgerAccess access, ReceiptRepository receipts,
                              TransactionRepository transactions, PaymentMethodRepository payments,
                              TransactionController transactionController) {
         this.access = access;
-        this.ledgers = ledgers;
         this.receipts = receipts;
         this.transactions = transactions;
         this.payments = payments;
@@ -69,8 +67,7 @@ public class ReceiptController {
     @Transactional
     public ReceiptRecord confirm(@PathVariable Long ledger, @Valid @RequestBody Confirm request,
                                  Authentication auth) {
-        access.require(ledger, auth);
-        ledgers.lock(ledger).orElseThrow();
+        access.lock(ledger, auth);
         var previous = receipts.findByLedgerIdAndClientId(ledger, request.clientId());
         if (previous.isPresent()) return previous.get();
 

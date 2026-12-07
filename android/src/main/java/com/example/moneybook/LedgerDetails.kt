@@ -15,7 +15,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun PaymentBalances(payments: List<PaymentMethod>, close: () -> Unit, add: () -> Unit,
+internal fun PaymentBalances(payments: List<PaymentMethod>, canWrite: Boolean, close: () -> Unit, add: () -> Unit,
                              edit: (PaymentMethod) -> Unit) {
     AlertDialog(
         onDismissRequest = close,
@@ -33,12 +33,12 @@ internal fun PaymentBalances(payments: List<PaymentMethod>, close: () -> Unit, a
                         val label = if (method.type == "CREDIT_CARD") "사용액" else "잔액"
                         Text("${paymentTypes[method.type] ?: method.type} · $label ${won(method.balance)}")
                     }
-                    TextButton(onClick = { edit(method) }) { Text("${method.name} 편집") }
+                    if (canWrite) TextButton(onClick = { edit(method) }) { Text("${method.name} 편집") }
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 }
             }
         },
-        confirmButton = { Button(onClick = add) { Text("결제수단 추가") } },
+        confirmButton = { if (canWrite) Button(onClick = add) { Text("결제수단 추가") } },
         dismissButton = { TextButton(onClick = close) { Text("닫기") } }
     )
 }
@@ -168,11 +168,13 @@ internal fun TransactionDetails(item: MoneyTx, state: UiState, vm: MoneybookView
                 }
             }
         },
-        confirmButton = { detail?.let { data -> Button(onClick = { edit(data) }, enabled = change == null) { Text("수정") } } },
+        confirmButton = { if (state.canWrite) detail?.let { data ->
+            Button(onClick = { edit(data) }, enabled = change == null) { Text("수정") }
+        } },
         dismissButton = {
             Row {
                 TextButton(onClick = close) { Text("닫기") }
-                if (detail != null) TextButton({ confirmDelete = true }, enabled = change == null) { Text("삭제") }
+                if (state.canWrite && detail != null) TextButton({ confirmDelete = true }, enabled = change == null) { Text("삭제") }
             }
         }
     )

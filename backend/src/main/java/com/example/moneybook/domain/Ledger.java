@@ -5,5 +5,6 @@ import jakarta.persistence.*;
  @Column(name="owner_id",nullable=false) public Long ownerId;
  @Column(nullable=false) public String name;
  @Column(nullable=false) public String currency="KRW";
+ @Column(nullable=false) public boolean shared;
  protected Ledger(){} public Ledger(Long ownerId,String name){this.ownerId=ownerId;this.name=name;}
 }

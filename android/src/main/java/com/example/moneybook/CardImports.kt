@@ -167,6 +167,10 @@ internal object CardInbox {
     private fun prefs(context: Context) = context.getSharedPreferences("card-imports", Context.MODE_PRIVATE)
     val updates = kotlinx.coroutines.flow.MutableStateFlow(0)
     fun ledger(context: Context) = prefs(context).getLong("ledger", 0)
+    fun selectedLedger(context: Context) = prefs(context).getLong("selected-ledger", 0)
+    fun selectLedger(context: Context, ledger: Long) {
+        prefs(context).edit().putLong("selected-ledger", ledger).apply()
+    }
     fun packageName(context: Context) = prefs(context).getString("package", "").orEmpty()
     fun configure(context: Context, ledger: Long, pkg: String) {
         prefs(context).edit().putLong("ledger", ledger).putString("package", pkg).apply()
@@ -191,7 +195,7 @@ internal object CardInbox {
 class CardAlertListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val ledger = CardInbox.ledger(this)
-        if (ledger == 0L || sbn.packageName != CardInbox.packageName(this)) return
+        if (ledger == 0L || ledger != CardInbox.selectedLedger(this) || sbn.packageName != CardInbox.packageName(this)) return
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val extras = sbn.notification.extras
         val text = listOfNotNull(extras.getCharSequence(Notification.EXTRA_TITLE),
