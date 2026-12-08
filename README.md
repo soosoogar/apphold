@@ -74,7 +74,11 @@ Android 에뮬레이터의 **영수증 등록 → 사진 선택**에서 실물 �
 
 ### KB Pay·신한 SOL페이 실제 승인 푸시 검증
 
-2026-12-07 기준 PostgreSQL에 연결된 백엔드에서 기존 형식 재현 테스트 거래(5,500원, 7,100원)의 `CARD_ALERT` 출처를 다시 확인했습니다. 현재 Android API 36 에뮬레이터에서는 Play 스토어가 KB Pay를 기기 비호환으로 표시했고, 신한 SOL페이는 캐시 정리 후에도 공간 부족으로 설치가 중단됐습니다. 실제 카드사 푸시 수신과 저장은 검증 대기 상태입니다.
+2026-12-07 PostgreSQL에 연결된 백엔드에서 형식 재현 테스트 거래의 `CARD_ALERT` 출처를 확인했습니다. Android API 36 에뮬레이터에서 Play 스토어는 KB Pay를 기기 비호환으로 표시했고, 신한 SOL페이는 공간 부족으로 설치가 중단됐습니다.
+
+2026-12-08 실제 Android 기기에서 KB Pay 승인 푸시를 받아 검토 화면의 일시·가맹점·금액을 원본 알림과 대조했습니다. 중복 후보가 없는 지출을 저장하고 PostgreSQL에서 거래 1건과 연결 자료 1건을 확인했습니다. 당시 서버는 출처를 `RECEIPT`로 저장했습니다. 현재 코드로 서버를 다시 빌드하고 해당 건의 출처를 수동으로 정정했으며, 새 승인 건의 자동 출처 저장은 재검증 대기 중입니다.
+
+배달 주문은 카드 알림의 승인 가맹점에 결제 중개사가 표시될 수 있습니다. 이번 거래는 실물 영수증의 주문 일시와 금액을 대조해 실제 매장을 거래 가맹점에 반영하고, 연결된 카드 알림에는 승인 가맹점을 보존했습니다. 신한 SOL페이 실물 기기 검증은 보류합니다.
 
 1. Google Play에서 [KB Pay](https://play.google.com/store/apps/details?id=com.kbcard.cxh.appcard)와 [신한 SOL페이](https://play.google.com/store/apps/details?id=com.shcard.smartpay)를 설치할 수 있는 Android 기기를 준비합니다. 카드 명의자가 해당 앱에서 로그인과 본인 인증을 완료하고, 카드사용알림 수신 채널을 앱 푸시로 선택합니다. Android 앱 알림도 허용합니다. [KB국민카드 안내](https://mkbpay.kbcard.com/SVC/DVIEW/MSBMCXHIASVC0026?guide=a) · [신한카드 안내](https://www.shinhancard.com/pconts/html/benefit/event/1232173_2239.html)
 2. 카드 앱과 모아가계부를 같은 기기에서 실행합니다. PostgreSQL에 연결된 백엔드에 로그인하고 **카드 거래 가져오기**에서 알림 접근 권한을 허용합니다. 수집 앱은 한 번에 하나씩 지정합니다. KB Pay는 `com.kbcard.cxh.appcard`, 신한 SOL페이는 `com.shcard.smartpay`입니다. [앱 패키지 목록](https://developer.kcp.co.kr/code/app)
@@ -82,7 +86,9 @@ Android 에뮬레이터의 **영수증 등록 → 사진 선택**에서 실물 �
 
 ## 해야 할 작업
 
-- 다양한 영수증에서 OCR 정확도 검증과 개선, 카드사 앱에서 직접 발송한 푸시 수신 검증과 추가 형식 지원.
+- 신규 KB Pay 승인 건에서 `CARD_ALERT` 출처가 수동 정정 없이 저장되는지 재검증.
+- 다양한 영수증에서 OCR 정확도 검증과 개선.
+- 신한 SOL페이 실제 승인 푸시 수신·저장 검증은 보류.
 
 ## PostgreSQL 자동 백업과 복구 훈련
 
