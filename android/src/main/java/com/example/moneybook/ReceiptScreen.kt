@@ -106,9 +106,16 @@ private val total = Regex("""결\s*제\s*금\s*액|합\s*계|총\s*액|\bTOTAL\b
 private val dueTotal = Regex("""[받보반]\s*을\s*금\s*액""")
 private val excluded = Regex("""소\s*계|부가세|할인\s*금액|받은|거스름|현금영수증|SUB\s*TOTAL|CHANGE|VAT""", RegexOption.IGNORE_CASE)
 private val nonMerchant = Regex(
-    """영수증|매출전표|RECEIPT|사업자|전화|주소|영업\s*시간|연중\s*무휴|이용해|감사합니다""",
+    """영수증|매출전표|RECEIPT|사업자|전화|주소|영업\s*시간|연중\s*무휴|이용해|감사합니다|주문|출력|발행|인쇄|결제|승인|가맹점|매장\s*명|상호|상품|품\s*명|수량|단가|고객|대표자|카드|배달|부가\s*세|요청|메뉴|번호|법적""",
     RegexOption.IGNORE_CASE,
 )
+private val merchantLabel = Regex("""^(상\s*호(?:\s*명)?|가맹점\s*명|매장\s*명|점포\s*명)\s*[:：.]?\s*""")
+private val brandFooter = Regex("""^([가-힣A-Za-z][가-힣A-Za-z0-9]{1,19})[을를]\s*이용\s*해\s*주셔서""")
+private val branchName = Regex("""[가-힣]{2,7}""")
+private val branchEnding = Regex("""[가-힣]{2,}점$""")
+private val nameWord = Regex("""[가-힣]{2,}|[A-Za-z]{2,}""")
+private val receiptHeading = Regex("""\[?\s*(?:영수증|매출전표|RECEIPT)\s*\]?""", RegexOption.IGNORE_CASE)
+private val orderHeading = Regex("""[주작추]\s*[문무]\s*서|일\s*[시자]\s*[:：]?$""")
 private val datePattern = Regex(
     """(?<![\dA-Z])(\d{4})\s*[-./,]\s*([0-9O]{1,2})\s*[-./,]\s*([0-9O]{1,2})\.?\s*(?:(?:\(\s*([월화수목금급토일])\s*\)?|([월화수목금급토일])\s*\))\s*)?(?:(오전|오후)\s*)?(\d{1,2})\s*:\s*(\d{2})(?!\d)""",
 )
@@ -120,11 +127,16 @@ private val receiptAmount = Regex("""(?:₩\s*)?(\d{1,3}(?:[,.]\s*\d{3})+|\d+)\s
 private val misreadWonOnTotal = Regex("""(\d{1,3}(?:[,.]\s*\d{3})+)\h+1""")
 internal data class ReceiptFields(val merchant: String, val date: String, val amount: String, val hint: String?)
 
-private data class ReceiptRead(val fields: ReceiptFields, val dateRank: Int = 0, val amountRank: Int = 0)
+private data class ReceiptRead(
+    val fields: ReceiptFields,
+    val dateRank: Int = 0,
+    val amountRank: Int = 0,
+    val merchantRank: Int = 0,
+)
 
 internal fun extractReceipt(text: String): ReceiptFields = parseReceipt(text).fields
 
-private fun parseReceipt(text: String): ReceiptRead {
+private fun parseReceipt(text: String, allowHeaderMerchant: Boolean = true): ReceiptRead {
     val lines = text.lines().map(String::trim).filter(String::isNotEmpty)
     val totals = lines.mapIndexedNotNull { index, line ->
         if (excluded.containsMatchIn(line)) return@mapIndexedNotNull null
@@ -143,11 +155,11 @@ private fun parseReceipt(text: String): ReceiptRead {
     val strongestTotal = totals.maxOfOrNull { it.first }
     val amount = totals.filter { it.first == strongestTotal }
         .map { it.second }.distinct().singleOrNull()
-    val dates = lines.mapNotNull { line ->
-        val match = datePattern.find(line) ?: return@mapNotNull null
+    val dates = lines.mapIndexedNotNull { index, line ->
+        val match = datePattern.find(line) ?: return@mapIndexedNotNull null
         val (year, month, day, weekday, partialWeekday, meridiem, hour, minute) = match.destructured
         val clock = hour.toInt()
-        if (meridiem.isNotEmpty() && clock !in 1..12) return@mapNotNull null
+        if (meridiem.isNotEmpty() && clock !in 1..12) return@mapIndexedNotNull null
         val hours = when (meridiem) {
             "오전" -> clock % 12
             "오후" -> clock % 12 + 12
@@ -157,12 +169,17 @@ private fun parseReceipt(text: String): ReceiptRead {
             LocalDateTime.of(
                 year.toInt(), month.replace('O', '0').toInt(), day.replace('O', '0').toInt(), hours, minute.toInt(),
             )
-        }.getOrNull() ?: return@mapNotNull null
+        }.getOrNull() ?: return@mapIndexedNotNull null
         val printedWeekday = weekday.ifEmpty { partialWeekday }.replace('급', '금')
         if (printedWeekday.isNotEmpty() && "월화수목금토일"[date.dayOfWeek.value - 1].toString() != printedWeekday) {
-            return@mapNotNull null
+            return@mapIndexedNotNull null
         }
-        val prefix = line.substring(0, match.range.first).trimEnd()
+        val prefix = line.substring(0, match.range.first).trimEnd().ifEmpty {
+            lines.getOrNull(index - 1).orEmpty().takeIf {
+                val label = it.trimEnd(':', '：', ' ')
+                paymentDateLabel.matches(label) || orderDateLabel.matches(label) || printDateLabel.matches(label)
+            }.orEmpty()
+        }
         val priority = when {
             printDateLabel.containsMatchIn(prefix) -> 0
             paymentDateLabel.containsMatchIn(prefix) -> 5
@@ -176,10 +193,7 @@ private fun parseReceipt(text: String): ReceiptRead {
     val strongestDate = dates.maxOfOrNull { it.first }
     val date = dates.filter { it.first > 0 && it.first == strongestDate }
         .map { it.second }.distinct().singleOrNull()
-    val merchant = lines.firstOrNull {
-        it.any(Char::isLetter) && !excluded.containsMatchIn(it) && !total.containsMatchIn(it) &&
-            !nonMerchant.containsMatchIn(it)
-    }.orEmpty()
+    val (merchant, merchantRank) = findMerchant(lines, allowHeaderMerchant)
     val paymentText = lines.filterNot { it.contains("현금영수증") }.joinToString("\n")
     val cash = Regex("""현금\s*결제|결제\s*수단\s*[:：]?\s*현금|\bCASH\b""", RegexOption.IGNORE_CASE).containsMatchIn(paymentText)
     val card = Regex("""카드\s*결제|결제\s*수단\s*[:：]?\s*카드|신용카드|체크카드|\bCARD\b""", RegexOption.IGNORE_CASE).containsMatchIn(paymentText)
@@ -189,7 +203,43 @@ private fun parseReceipt(text: String): ReceiptRead {
         else -> null
     }
     return ReceiptRead(ReceiptFields(merchant.take(100), date.orEmpty(), amount?.toString().orEmpty(), hint),
-        if (date != null) strongestDate ?: 0 else 0, if (amount != null) strongestTotal ?: 0 else 0)
+        if (date != null) strongestDate ?: 0 else 0, if (amount != null) strongestTotal ?: 0 else 0, merchantRank)
+}
+
+private fun findMerchant(lines: List<String>, allowHeaderMerchant: Boolean): Pair<String, Int> {
+    fun isName(value: String) = value.length in 2..45 && value.any(Char::isLetter) &&
+        !nonMerchant.containsMatchIn(value) && !excluded.containsMatchIn(value) &&
+        !total.containsMatchIn(value) && !datePattern.containsMatchIn(value) &&
+        value.count(Char::isDigit) <= 3
+
+    val labels = lines.mapIndexedNotNull { index, line ->
+        val label = merchantLabel.find(line) ?: return@mapIndexedNotNull null
+        val inline = line.substring(label.range.last + 1).trim()
+        val name = inline.ifEmpty { lines.getOrNull(index + 1).orEmpty() }
+        name.takeIf(::isName)?.let { label.value to it }
+    }
+    val names = labels.map { it.second }.distinct()
+    if (names.size > 1) return "" to 0
+    val named = names.singleOrNull()
+    val brand = lines.mapNotNull { brandFooter.find(it)?.groupValues?.get(1) }.distinct().singleOrNull()
+    if (named != null) {
+        if (brand != null && brand != named && labels.any { it.first.startsWith("매") } && branchName.matches(named)) {
+            val branch = if (named.endsWith("점") && named.length > 2) named else "${named}점"
+            return "$brand $branch" to 4
+        }
+        return named to 3
+    }
+    if (brand != null) return brand to 2
+    if (!allowHeaderMerchant) return "" to 0
+    fun isHeaderName(value: String) = isName(value) && nameWord.containsMatchIn(value) &&
+        value.none { it in "[]:：" } && !value.first().isDigit() && !orderHeading.containsMatchIn(value)
+    val headerNames = lines.take(6).filter(::isHeaderName)
+    val branchHeader = headerNames.firstOrNull { branchEnding.containsMatchIn(it) }
+    if (branchHeader != null) return branchHeader to 2
+    if (lines.any { orderDateLabel.containsMatchIn(it) || orderHeading.containsMatchIn(it) }) return "" to 0
+    val header = lines.firstOrNull { !receiptHeading.matches(it) }
+        ?.takeIf(::isHeaderName).orEmpty()
+    return header to if (header.isEmpty()) 0 else 1
 }
 
 private suspend fun recognize(context: android.content.Context, uri: Uri): ReceiptFields {
@@ -260,7 +310,7 @@ private suspend fun recognize(context: android.content.Context, uri: Uri): Recei
             }
             try {
                 val cropped = recognizer.process(InputImage.fromBitmap(crop, 0)).await()
-                val reading = extractLayout(cropped)
+                val reading = extractLayout(cropped, allowHeaderMerchant = false)
                 observations += reading
                 val skew = Math.toDegrees(kotlin.math.atan(lineSlope(cropped.textBlocks.flatMap { it.lines })))
                 if (reading.amountRank < 2 && kotlin.math.abs(skew) in 3.0..28.0) {
@@ -272,7 +322,7 @@ private suspend fun recognize(context: android.content.Context, uri: Uri): Recei
                     }
                     val task = recognizer.process(InputImage.fromBitmap(flattened, 0))
                     task.addOnCompleteListener { flattened.recycle() }
-                    observations += extractLayout(task.await())
+                    observations += extractLayout(task.await(), allowHeaderMerchant = false)
                 }
             } finally {
                 if (crop !== bitmap && currentCoroutineContext().isActive) crop.recycle()
@@ -304,7 +354,13 @@ private fun mergeReads(reads: List<ReceiptRead>): ReceiptRead {
     }
     val (date, dateRank) = select(ReceiptRead::dateRank) { it.fields.date }
     val (amount, amountRank) = select(ReceiptRead::amountRank) { it.fields.amount }
-    return ReceiptRead(representative.fields.copy(date = date, amount = amount), dateRank, amountRank)
+    val (merchant, merchantRank) = select(ReceiptRead::merchantRank) { it.fields.merchant }
+    // Although the date and the header may come from different scans, an order slip still needs a store label or branch.
+    val keepMerchant = dateRank !in 2..4 || merchantRank > 1
+    return ReceiptRead(
+        representative.fields.copy(merchant = if (keepMerchant) merchant else "", date = date, amount = amount),
+        dateRank, amountRank, if (keepMerchant) merchantRank else 0,
+    )
 }
 
 private fun lineSlope(lines: List<RecognizedText.Line>): Double {
@@ -317,8 +373,8 @@ private fun lineSlope(lines: List<RecognizedText.Line>): Double {
     return slopes.getOrNull(slopes.size / 2) ?: 0.0
 }
 
-private fun extractLayout(text: RecognizedText): ReceiptRead {
-    val plain = parseReceipt(text.text)
+private fun extractLayout(text: RecognizedText, allowHeaderMerchant: Boolean = true): ReceiptRead {
+    val plain = parseReceipt(text.text, allowHeaderMerchant)
     val lines = text.textBlocks.flatMap { it.lines }.filter { it.boundingBox != null }
     val slope = lineSlope(lines)
     fun rowPosition(line: RecognizedText.Line): Double {
@@ -335,10 +391,37 @@ private fun extractLayout(text: RecognizedText): ReceiptRead {
         ) row += line
         else rows += mutableListOf(line)
     }
-    val aligned = parseReceipt(rows.joinToString("\n") { row ->
+    val alignedText = rows.joinToString("\n") { row ->
         row.sortedBy { it.boundingBox!!.left }.joinToString(" ") { it.text }
-    })
-    return mergeReads(listOf(plain, aligned))
+    }
+    val aligned = parseReceipt(alignedText, allowHeaderMerchant)
+    if (aligned.merchantRank >= 3) return mergeReads(listOf(plain, aligned))
+
+    // On curved paper the label and value can sit on different OCR baselines.
+    val merchantRows = lines.mapNotNull labelLine@{ label ->
+        if (!merchantLabel.matches(label.text.trim())) return@labelLine null
+        val box = label.boundingBox!!
+        val corners = label.cornerPoints?.takeIf { it.size >= 2 } ?: return@labelLine null
+        if (corners[1].x - corners[0].x <= kotlin.math.abs(corners[1].y - corners[0].y)) return@labelLine null
+        val matches = lines.mapNotNull candidateLine@{ candidate ->
+            val valueBox = candidate.boundingBox!!
+            val value = candidate.text.trim().trimStart(':', '：', ' ')
+            if (valueBox.left < box.right || valueBox.left - box.right > box.width() * 5 ||
+                !branchName.matches(value) || nonMerchant.containsMatchIn(value)
+            ) return@candidateLine null
+            val distance = kotlin.math.abs(rowPosition(candidate) - rowPosition(label))
+            if (distance > box.height() * 0.8) null else value to distance
+        }.sortedBy { it.second }
+        val best = matches.firstOrNull() ?: return@labelLine null
+        val rival = matches.getOrNull(1)
+        if (rival != null && rival.first != best.first && rival.second - best.second < box.height() * 0.25) {
+            return@labelLine null
+        }
+        "${label.text} : ${best.first}"
+    }
+    if (merchantRows.isEmpty()) return mergeReads(listOf(plain, aligned))
+    val linked = parseReceipt((merchantRows + alignedText).joinToString("\n"), allowHeaderMerchant)
+    return mergeReads(listOf(plain, aligned, linked))
 }
 
 @Composable

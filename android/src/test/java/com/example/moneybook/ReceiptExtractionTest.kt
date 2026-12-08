@@ -6,6 +6,34 @@ import org.junit.Test
 
 class ReceiptExtractionTest {
     @Test
+    fun combinesPrintedBranchWithBrandAndReadsTheSeparateOrderTime() {
+        val fields = extractReceipt(
+            """
+            [영수증]
+            매장명 : 청양
+            사업자명 : 테스트
+            주문일시 :
+            2026.12.08 16:27
+            주문금액 : 18,100 카드 : 18,100
+            결제금액 : 18,100
+            받을금액 : 0
+            롯데리아를 이용해주셔서 감사합니다.
+            """.trimIndent(),
+        )
+        assertEquals("롯데리아 청양점", fields.merchant)
+        assertEquals("2026-12-08 16:27", fields.date)
+        assertEquals("18100", fields.amount)
+    }
+
+    @Test
+    fun skipsOrderMetadataAndPrefersLabelledMerchantOverTheHeader() {
+        assertEquals("동대문마트", extractReceipt("테스트 헤더\n상호 : 동대문마트").merchant)
+        assertEquals("", extractReceipt("주문서\n주문일시 2026-12-08 16:27\n전화 1234\n주소 테스트").merchant)
+        assertEquals("", extractReceipt("SUCH\n작문서\n주문일시 2026-12-08 16:27").merchant)
+        assertEquals("", extractReceipt("상호 : 첫 매장\n가맹점명 : 다른 매장").merchant)
+    }
+
+    @Test
     fun readsFinalTotalAndExplicitCashPayment() {
         val fields = extractReceipt(
             """
