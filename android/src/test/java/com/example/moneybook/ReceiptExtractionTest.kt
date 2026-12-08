@@ -46,6 +46,29 @@ class ReceiptExtractionTest {
     }
 
     @Test
+    fun readsSkewCorrectedTotalWithoutInferringMissingYear() {
+        val fields = extractReceipt("주문금액 19,900\n할인금액 -2,000\n배달팁 4,000\n총 결제금역 21,900\n12-03 21:34:33")
+        assertEquals("21900", fields.amount)
+        assertEquals("", fields.date)
+    }
+
+    @Test
+    fun usesAmountDueOnTheSameLineAndIgnoresCashReceived() {
+        assertEquals("3400", extractReceipt("보을금액: 3,400\n받은금액 5,000\n거스름돈 1,600").amount)
+        assertEquals("", extractReceipt("보을금액:\n5,000\n받은금액 5,000").amount)
+    }
+
+    @Test
+    fun prefersOrderDetailsToHeaderAndRejectsTheWrongWeekday() {
+        val fields = extractReceipt(
+            "주문일시 2026.12,05 (토) 11:59:05\n주무일시 : 2006-12-05 (토) 1:58:54\n" +
+                "추무일시 : 2026-12-05 (토) 11:58:54\n출력일시 2026.12.05 11:59:04\n수량 1",
+        )
+        assertEquals("2026-12-05 11:58", fields.date)
+        assertEquals("", fields.amount)
+    }
+
+    @Test
     fun readsInlineCardApprovalWithoutCumulativeAmount() {
         val postedAt = java.time.Instant.parse("2026-12-07T03:30:00Z").toEpochMilli()
         val cardText = "KB국민카드1234승인 홍*동님 5,500원 일시불 12/07 10:48 테스트 매장 누적 99,000원"

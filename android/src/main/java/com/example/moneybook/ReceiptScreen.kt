@@ -8,6 +8,7 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.media.ExifInterface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -100,40 +101,51 @@ internal fun QueuedReceiptReview(entry: PendingTransaction, vm: MoneybookViewMod
 internal val paymentTypes = mapOf("ACCOUNT" to "계좌", "CASH" to "현금 지갑", "DEBIT_CARD" to "체크카드", "CREDIT_CARD" to "신용카드")
 private val zone = ZoneId.of("Asia/Seoul")
 private val dateFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT)
-private val finalTotal = Regex("""(?:최\s*종|총)\s*결\s*제\s*금\s*액|[총종]\s*주\s*[문분]\s*금\s*액""")
+private val finalTotal = Regex("""(?:최\s*종|[총종])\s*결\s*제\s*금\s*[액역]|[총종]\s*주\s*[문분]\s*금\s*액""")
 private val total = Regex("""결\s*제\s*금\s*액|합\s*계|총\s*액|\bTOTAL\b""", RegexOption.IGNORE_CASE)
-private val excluded = Regex("""소\s*계|부가세|할인\s*금액|받은|받을|거스름|현금영수증|SUB\s*TOTAL|CHANGE|VAT""", RegexOption.IGNORE_CASE)
+private val dueTotal = Regex("""[받보반]\s*을\s*금\s*액""")
+private val excluded = Regex("""소\s*계|부가세|할인\s*금액|받은|거스름|현금영수증|SUB\s*TOTAL|CHANGE|VAT""", RegexOption.IGNORE_CASE)
 private val nonMerchant = Regex(
     """영수증|매출전표|RECEIPT|사업자|전화|주소|영업\s*시간|연중\s*무휴|이용해|감사합니다""",
     RegexOption.IGNORE_CASE,
 )
 private val datePattern = Regex(
-    """(?<!\d)(\d{4})\s*[-./]\s*([0-9O]{1,2})\s*[-./]\s*([0-9O]{1,2})\.?\s*(?:\([월화수목금토일]\)\s*)?(?:(오전|오후)\s*)?(\d{1,2})\s*:\s*(\d{2})(?!\d)""",
+    """(?<![\dA-Z])(\d{4})\s*[-./,]\s*([0-9O]{1,2})\s*[-./,]\s*([0-9O]{1,2})\.?\s*(?:(?:\(\s*([월화수목금급토일])\s*\)?|([월화수목금급토일])\s*\))\s*)?(?:(오전|오후)\s*)?(\d{1,2})\s*:\s*(\d{2})(?!\d)""",
 )
+private val paymentDateLabel = Regex("""(?:결제|승인|거래)\s*일시""")
+private val orderDateLabel = Regex("""[주추]\s*[문무]\s*일\s*시""")
+private val printDateLabel = Regex("""(?:출력|발행|인쇄)\s*일시""")
+private val detailDateLabel = Regex("""시\s*(?::|：)\s*$""")
 private val receiptAmount = Regex("""(?:₩\s*)?(\d{1,3}(?:[,.]\s*\d{3})+|\d+)\s*원?""")
 private val misreadWonOnTotal = Regex("""(\d{1,3}(?:[,.]\s*\d{3})+)\h+1""")
 internal data class ReceiptFields(val merchant: String, val date: String, val amount: String, val hint: String?)
 
-internal fun extractReceipt(text: String): ReceiptFields {
+private data class ReceiptRead(val fields: ReceiptFields, val dateRank: Int = 0, val amountRank: Int = 0)
+
+internal fun extractReceipt(text: String): ReceiptFields = parseReceipt(text).fields
+
+private fun parseReceipt(text: String): ReceiptRead {
     val lines = text.lines().map(String::trim).filter(String::isNotEmpty)
     val totals = lines.mapIndexedNotNull { index, line ->
         if (excluded.containsMatchIn(line)) return@mapIndexedNotNull null
         val explicit = finalTotal.find(line)
-        val label = explicit ?: total.find(line) ?: return@mapIndexedNotNull null
+        val ordinary = total.find(line)
+        val label = explicit ?: ordinary ?: dueTotal.find(line) ?: return@mapIndexedNotNull null
         val tail = line.substring(label.range.last + 1).trim().trimStart(':', '：', ' ')
+        if (explicit == null && ordinary == null && tail.isBlank()) return@mapIndexedNotNull null
         val printed = tail.ifBlank { lines.getOrNull(index + 1).orEmpty() }
         val digits = receiptAmount.matchEntire(printed)?.groupValues?.get(1)
             ?: explicit?.let { misreadWonOnTotal.matchEntire(printed)?.groupValues?.get(1) }
             ?: return@mapIndexedNotNull null
         val value = digits.filter(Char::isDigit).toLongOrNull()?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
-        (if (explicit != null) 2 else 1) to value
+        (if (explicit != null) 3 else if (ordinary != null) 2 else 1) to value
     }
     val strongestTotal = totals.maxOfOrNull { it.first }
     val amount = totals.filter { it.first == strongestTotal }
         .map { it.second }.distinct().singleOrNull()
     val dates = lines.mapNotNull { line ->
         val match = datePattern.find(line) ?: return@mapNotNull null
-        val (year, month, day, meridiem, hour, minute) = match.destructured
+        val (year, month, day, weekday, partialWeekday, meridiem, hour, minute) = match.destructured
         val clock = hour.toInt()
         if (meridiem.isNotEmpty() && clock !in 1..12) return@mapNotNull null
         val hours = when (meridiem) {
@@ -144,15 +156,22 @@ internal fun extractReceipt(text: String): ReceiptFields {
         val date = runCatching {
             LocalDateTime.of(
                 year.toInt(), month.replace('O', '0').toInt(), day.replace('O', '0').toInt(), hours, minute.toInt(),
-            ).format(dateFormat)
+            )
         }.getOrNull() ?: return@mapNotNull null
+        val printedWeekday = weekday.ifEmpty { partialWeekday }.replace('급', '금')
+        if (printedWeekday.isNotEmpty() && "월화수목금토일"[date.dayOfWeek.value - 1].toString() != printedWeekday) {
+            return@mapNotNull null
+        }
+        val prefix = line.substring(0, match.range.first).trimEnd()
         val priority = when {
-            Regex("""결제\s*일시|승인\s*일시|거래\s*일시""").containsMatchIn(line) -> 3
-            Regex("""주문\s*일시""").containsMatchIn(line) -> 2
-            Regex("""출력\s*일시|발행\s*일시""").containsMatchIn(line) -> 0
+            printDateLabel.containsMatchIn(prefix) -> 0
+            paymentDateLabel.containsMatchIn(prefix) -> 5
+            orderDateLabel.containsMatchIn(prefix) && detailDateLabel.containsMatchIn(prefix) -> 4
+            detailDateLabel.containsMatchIn(prefix) -> 3
+            orderDateLabel.containsMatchIn(prefix) -> 2
             else -> 1
         }
-        priority to date
+        priority to date.format(dateFormat)
     }
     val strongestDate = dates.maxOfOrNull { it.first }
     val date = dates.filter { it.first > 0 && it.first == strongestDate }
@@ -169,7 +188,8 @@ internal fun extractReceipt(text: String): ReceiptFields {
         card && !cash -> "CARD"
         else -> null
     }
-    return ReceiptFields(merchant.take(100), date.orEmpty(), amount?.toString().orEmpty(), hint)
+    return ReceiptRead(ReceiptFields(merchant.take(100), date.orEmpty(), amount?.toString().orEmpty(), hint),
+        if (date != null) strongestDate ?: 0 else 0, if (amount != null) strongestTotal ?: 0 else 0)
 }
 
 private suspend fun recognize(context: android.content.Context, uri: Uri): ReceiptFields {
@@ -177,7 +197,8 @@ private suspend fun recognize(context: android.content.Context, uri: Uri): Recei
     val recognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
     return try {
         val initial = extractLayout(recognizer.process(image).await())
-        if (initial.date.isNotEmpty() && initial.amount.isNotEmpty()) return initial
+        if (initial.dateRank > 0 && initial.amountRank == 3) return initial.fields
+        val observations = mutableListOf(initial)
         val bitmap = withContext(Dispatchers.IO) {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -186,7 +207,7 @@ private suspend fun recognize(context: android.content.Context, uri: Uri): Recei
             context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
             }
-        } ?: return initial
+        } ?: return initial.fields
         var best = initial
         var bestAngle = 0f
         for (angle in listOf(90f, 270f, 180f)) {
@@ -194,8 +215,8 @@ private suspend fun recognize(context: android.content.Context, uri: Uri): Recei
             val task = recognizer.process(InputImage.fromBitmap(rotated, 0))
             task.addOnCompleteListener { rotated.recycle() }
             val fields = extractLayout(task.await())
-            if (fields.date.isNotEmpty() && fields.amount.isNotEmpty()) return fields
-            if (receiptScore(fields) > receiptScore(best)) {
+            observations += fields
+            if (receiptScore(fields.fields) > receiptScore(best.fields)) {
                 best = fields
                 bestAngle = angle
             }
@@ -215,11 +236,50 @@ private suspend fun recognize(context: android.content.Context, uri: Uri): Recei
             if (rotated !== bitmap) rotated.recycle()
             result
         }
-        bitmap.recycle()
         val task = recognizer.process(InputImage.fromBitmap(enhanced, 0))
         task.addOnCompleteListener { enhanced.recycle() }
-        val fields = extractLayout(task.await())
-        if (receiptScore(fields) > receiptScore(best)) fields else best
+        observations += extractLayout(task.await())
+        if (observations.none { it.amountRank >= 2 }) {
+            val crop = withContext(Dispatchers.IO) {
+                val orientation = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                    }
+                }.getOrNull()
+                val angle = when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> bestAngle
+                }
+                val upright = if (angle == 0f) bitmap else rotateReceipt(bitmap, angle)
+                val top = upright.height / 2
+                Bitmap.createBitmap(upright, 0, top, upright.width, upright.height - top).also {
+                    if (upright !== bitmap) upright.recycle()
+                }
+            }
+            try {
+                val cropped = recognizer.process(InputImage.fromBitmap(crop, 0)).await()
+                val reading = extractLayout(cropped)
+                observations += reading
+                val skew = Math.toDegrees(kotlin.math.atan(lineSlope(cropped.textBlocks.flatMap { it.lines })))
+                if (reading.amountRank < 2 && kotlin.math.abs(skew) in 3.0..28.0) {
+                    val flattened = withContext(Dispatchers.Default) {
+                        Bitmap.createBitmap(crop, 0, 0, crop.width, crop.height, Matrix().apply {
+                            postRotate(-skew.toFloat())
+                            postScale(1.35f, 1f)
+                        }, true)
+                    }
+                    val task = recognizer.process(InputImage.fromBitmap(flattened, 0))
+                    task.addOnCompleteListener { flattened.recycle() }
+                    observations += extractLayout(task.await())
+                }
+            } finally {
+                if (crop !== bitmap && currentCoroutineContext().isActive) crop.recycle()
+            }
+        }
+        bitmap.recycle()
+        mergeReads(observations).fields
     } finally {
         recognizer.close()
     }
@@ -232,16 +292,35 @@ private fun rotateReceipt(bitmap: Bitmap, angle: Float) = Bitmap.createBitmap(
 private fun receiptScore(fields: ReceiptFields) =
     listOf(fields.date, fields.amount).count(String::isNotEmpty) * 2 + if (fields.merchant.isEmpty()) 0 else 1
 
-private fun extractLayout(text: RecognizedText): ReceiptFields {
-    val plain = extractReceipt(text.text)
-    val lines = text.textBlocks.flatMap { it.lines }.filter { it.boundingBox != null }
+private fun mergeReads(reads: List<ReceiptRead>): ReceiptRead {
+    val representative = reads.maxBy { receiptScore(it.fields) }
+    fun select(rank: (ReceiptRead) -> Int, value: (ReceiptRead) -> String): Pair<String, Int> {
+        val strongest = reads.maxOf(rank)
+        if (strongest == 0) return "" to 0
+        val counts = reads.filter { rank(it) == strongest }.groupingBy(value).eachCount()
+        val most = counts.values.max()
+        val chosen = counts.filterValues { it == most }.keys.singleOrNull()
+        return (chosen ?: "") to if (chosen == null) 0 else strongest
+    }
+    val (date, dateRank) = select(ReceiptRead::dateRank) { it.fields.date }
+    val (amount, amountRank) = select(ReceiptRead::amountRank) { it.fields.amount }
+    return ReceiptRead(representative.fields.copy(date = date, amount = amount), dateRank, amountRank)
+}
+
+private fun lineSlope(lines: List<RecognizedText.Line>): Double {
     val slopes = lines.mapNotNull { line ->
-        val corners = line.cornerPoints ?: return@mapNotNull null
+        val corners = line.cornerPoints?.takeIf { it.size >= 2 } ?: return@mapNotNull null
         val width = corners[1].x - corners[0].x
         if (width < 35) null else ((corners[1].y - corners[0].y).toDouble() / width)
             .takeIf { kotlin.math.abs(it) <= 0.6 }
     }.sorted()
-    val slope = slopes.getOrNull(slopes.size / 2) ?: 0.0
+    return slopes.getOrNull(slopes.size / 2) ?: 0.0
+}
+
+private fun extractLayout(text: RecognizedText): ReceiptRead {
+    val plain = parseReceipt(text.text)
+    val lines = text.textBlocks.flatMap { it.lines }.filter { it.boundingBox != null }
+    val slope = lineSlope(lines)
     fun rowPosition(line: RecognizedText.Line): Double {
         val box = line.boundingBox!!
         return box.centerY() - box.centerX() * slope
@@ -256,10 +335,10 @@ private fun extractLayout(text: RecognizedText): ReceiptFields {
         ) row += line
         else rows += mutableListOf(line)
     }
-    val aligned = extractReceipt(rows.joinToString("\n") { row ->
+    val aligned = parseReceipt(rows.joinToString("\n") { row ->
         row.sortedBy { it.boundingBox!!.left }.joinToString(" ") { it.text }
     })
-    return if (receiptScore(aligned) > receiptScore(plain)) aligned else plain
+    return mergeReads(listOf(plain, aligned))
 }
 
 @Composable
