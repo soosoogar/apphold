@@ -56,6 +56,8 @@ class PlanningMessagingService : FirebaseMessagingService() {
 }
 
 class MoneybookApplication : Application() {
+    internal val sessions by lazy { SessionClient(this) }
+
     override fun onCreate() {
         super.onCreate()
         if (listOf(BuildConfig.FCM_APP_ID, BuildConfig.FCM_API_KEY, BuildConfig.FCM_PROJECT_ID, BuildConfig.FCM_SENDER_ID)

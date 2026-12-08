@@ -30,6 +30,8 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 internal data class ImportRow(val id: String, val source: String, val merchant: String, val date: String, val amount: Long)
+internal data class CardAutoSaveRule(val ledger: Long, val payment: Long, val category: Long)
+internal const val KB_PAY_PACKAGE = "com.kbcard.cxh.appcard"
 internal data class CardFile(val rows: List<ImportRow>, val skipped: Int)
 private val importZone = ZoneId.of("Asia/Seoul")
 private val importFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
@@ -166,6 +168,7 @@ private fun readCsv(context: Context, uri: Uri): CardFile {
 internal object CardInbox {
     private fun prefs(context: Context) = context.getSharedPreferences("card-imports", Context.MODE_PRIVATE)
     val updates = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val saved = kotlinx.coroutines.flow.MutableStateFlow(0)
     fun ledger(context: Context) = prefs(context).getLong("ledger", 0)
     fun selectedLedger(context: Context) = prefs(context).getLong("selected-ledger", 0)
     fun selectLedger(context: Context, ledger: Long) {
@@ -173,7 +176,26 @@ internal object CardInbox {
     }
     fun packageName(context: Context) = prefs(context).getString("package", "").orEmpty()
     fun configure(context: Context, ledger: Long, pkg: String) {
-        prefs(context).edit().putLong("ledger", ledger).putString("package", pkg).apply()
+        val changed = ledger(context) != ledger || packageName(context) != pkg
+        prefs(context).edit().putLong("ledger", ledger).putString("package", pkg).apply {
+            if (changed) remove("auto-save")
+        }.apply()
+    }
+    fun autoSaveRule(context: Context): CardAutoSaveRule? =
+        if (packageName(context) == KB_PAY_PACKAGE) prefs(context).getString("auto-save", null)
+            ?.let { Gson().fromJson(it, CardAutoSaveRule::class.java) } else null
+    fun setAutoSaveRule(context: Context, rule: CardAutoSaveRule?) {
+        prefs(context).edit().putString("auto-save", rule?.let { Gson().toJson(it) }).apply()
+    }
+    fun eligible(context: Context, rule: CardAutoSaveRule): List<ImportRow> {
+        val review = prefs(context).getStringSet("review-${rule.ledger}", emptySet()).orEmpty()
+        return rows(context, rule.ledger).filter { it.id !in review }
+    }
+    @Synchronized
+    fun requireReview(context: Context, ledger: Long, id: String) {
+        val key = "review-$ledger"
+        prefs(context).edit().putStringSet(key, prefs(context).getStringSet(key, emptySet()).orEmpty()
+            .filterTo(mutableSetOf()) { current -> rows(context, ledger).any { it.id == current } } + id).apply()
     }
     @Synchronized
     fun rows(context: Context, ledger: Long): List<ImportRow> =
@@ -193,6 +215,8 @@ internal object CardInbox {
 }
 
 class CardAlertListener : NotificationListenerService() {
+    override fun onListenerConnected() = scheduleCardAutoSave(this)
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val ledger = CardInbox.ledger(this)
         if (ledger == 0L || ledger != CardInbox.selectedLedger(this) || sbn.packageName != CardInbox.packageName(this)) return
@@ -201,7 +225,10 @@ class CardAlertListener : NotificationListenerService() {
         val text = listOfNotNull(extras.getCharSequence(Notification.EXTRA_TITLE),
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
             .map(CharSequence::toString).distinct().joinToString("\n")
-        parseCardNotification(sbn.key, text, sbn.postTime)?.let { CardInbox.add(this, ledger, it) }
+        parseCardNotification(sbn.key, text, sbn.postTime)?.let {
+            CardInbox.add(this, ledger, it)
+            scheduleCardAutoSave(this)
+        }
     }
 }
 
@@ -217,6 +244,13 @@ internal fun CardImportScreen(state: UiState, vm: MoneybookViewModel, close: () 
     var row by remember { mutableStateOf<ImportRow?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    var auto by remember { mutableStateOf(CardInbox.autoSaveRule(context)?.takeIf { it.ledger == ledger }) }
+    var autoPayment by remember { mutableStateOf(auto?.payment?.toString()) }
+    var autoCategory by remember { mutableStateOf(auto?.category?.toString()) }
+    val cardPayments = state.payments.filter { it.type in setOf("CREDIT_CARD", "DEBIT_CARD") }
+        .associate { it.id.toString() to it.name }
+    val expenseCategories = state.categories.filter { it.type == "EXPENSE" }
+        .associate { it.id.toString() to it.name }
     var loading by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !loading) {
@@ -259,13 +293,32 @@ internal fun CardImportScreen(state: UiState, vm: MoneybookViewModel, close: () 
             OutlinedTextField(pkg, { pkg = it.take(180) }, label = { Text("카드 앱 패키지") }, singleLine = true)
             TextButton(onClick = {
                 CardInbox.configure(context, ledger, pkg.trim())
+                auto = CardInbox.autoSaveRule(context)?.takeIf { it.ledger == ledger }
                 status = "수집 앱을 저장했습니다."
             }, enabled = Regex("""[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+""").matches(pkg.trim())) { Text("수집 앱 지정") }
             TextButton({ context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) { Text("알림 접근 설정 열기") }
             if (CardInbox.ledger(context) == ledger) TextButton({
                 CardInbox.configure(context, 0, "")
+                auto = null
                 status = "수집을 중단했습니다."
             }) { Text("수집 중단") }
+            if (CardInbox.packageName(context) == KB_PAY_PACKAGE && CardInbox.ledger(context) == ledger &&
+                state.ledger?.shared != true
+            ) {
+                Text("KB Pay 승인 자동 저장", style = MaterialTheme.typography.titleMedium)
+                Text("선택한 카드와 지출 카테고리로 저장합니다. 중복 후보가 있으면 검토 목록에 남깁니다.")
+                ReceiptChoice("자동 저장 결제수단", autoPayment, cardPayments) { autoPayment = it }
+                ReceiptChoice("자동 저장 카테고리", autoCategory, expenseCategories) { autoCategory = it }
+                Button(enabled = autoPayment in cardPayments && autoCategory in expenseCategories, onClick = {
+                    auto = CardAutoSaveRule(ledger, checkNotNull(autoPayment).toLong(), checkNotNull(autoCategory).toLong())
+                    CardInbox.setAutoSaveRule(context, auto)
+                    scheduleCardAutoSave(context)
+                }) { Text(if (auto == null) "자동 저장 켜기" else "자동 저장 설정 변경") }
+                if (auto != null) TextButton({
+                    auto = null
+                    CardInbox.setAutoSaveRule(context, null)
+                }) { Text("자동 저장 끄기") }
+            }
             status?.let { Text(it) }
             Text("카드 알림 " + alerts.size + "건")
             alerts.forEach { item ->

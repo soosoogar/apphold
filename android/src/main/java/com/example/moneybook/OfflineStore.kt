@@ -71,16 +71,19 @@ internal class OfflineStore(context: Context) {
     private val session = AtomicFile(File(directory, "session-$server.json"))
     private val keyAlias = "moneybook-offline-session"
 
-    private data class Session(val memberId: Long, val ledgerId: Long, val nickname: String, val token: String)
+    private data class Session(val memberId: Long, val ledgerId: Long, val nickname: String, val token: String,
+                               val refreshToken: String? = null)
 
     fun session(): AuthResponse? {
         val saved = read(session, Session::class.java) ?: return null
         val token = runCatching { decrypt(saved.token) }.getOrDefault("")
-        return AuthResponse(token, saved.memberId, saved.ledgerId, saved.nickname)
+        val refresh = saved.refreshToken?.let { runCatching { decrypt(it) }.getOrNull() }
+        return AuthResponse(token, saved.memberId, saved.ledgerId, saved.nickname, refresh)
     }
 
     fun saveSession(auth: AuthResponse) {
-        write(session, Session(auth.memberId, auth.ledgerId, auth.nickname, encrypt(auth.accessToken)))
+        write(session, Session(auth.memberId, auth.ledgerId, auth.nickname, encrypt(auth.accessToken),
+            auth.refreshToken?.let(::encrypt)))
     }
 
     fun clearSession() = session.delete()

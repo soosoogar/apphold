@@ -60,8 +60,8 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
  private val store = OfflineStore(application)
  private var cache = LedgerCache()
  private var personal: AuthResponse? = null
- @Volatile private var token: String? = null
- private val api = ApiFactory.create { token }
+ private val sessions = (application as MoneybookApplication).sessions
+ private val api = sessions.api
  private val syncLock = Mutex()
  private val connectivity = application.getSystemService(ConnectivityManager::class.java)
  private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -75,12 +75,16 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
 
  init {
      try {
-         store.session()?.let(::openSession)
+         sessions.session?.let(::openSession)
      } catch (failure: Exception) {
          fail(failure)
      }
      connectivity.registerDefaultNetworkCallback(networkCallback)
      refresh()
+     scheduleCardAutoSave(application)
+     viewModelScope.launch {
+         CardInbox.saved.collect { if (it > 0) refresh(wait = true) }
+     }
      viewModelScope.launch {
          while (true) {
              delay(10_000)
@@ -98,7 +102,6 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
 
  private fun openSession(auth: AuthResponse) {
      personal = auth
-     token = auth.accessToken.takeIf(String::isNotBlank)
      activate(personalChoice(auth))
  }
 
@@ -109,7 +112,8 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
      val scopedCache = store.ledger(auth)
      cache = scopedCache
      CardInbox.selectLedger(getApplication(), auth.ledgerId)
-     state = UiState(auth = auth, ledger = ledger, needsLogin = token == null, offline = connectivity.activeNetwork == null)
+     state = UiState(auth = auth, ledger = ledger,
+         needsLogin = auth.accessToken.isBlank() && auth.refreshToken == null, offline = connectivity.activeNetwork == null)
      publish()
  }
 
@@ -141,8 +145,9 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
      try {
          val auth = if (signup) api.signup(AuthRequest(email, password, nickname))
              else api.login(AuthRequest(email, password))
-         store.saveSession(auth)
+         sessions.install(auth)
          openSession(auth)
+         scheduleCardAutoSave(getApplication())
          refresh(wait = true)
      } catch (cancelled: CancellationException) {
          throw cancelled
@@ -152,9 +157,9 @@ class MoneybookViewModel(application: Application) : AndroidViewModel(applicatio
  }
 
  fun signOut() {
-     store.clearSession()
+     val refreshToken = sessions.clear()
+     if (refreshToken != null) viewModelScope.launch { runCatching { api.logout(RefreshRequest(refreshToken)) } }
      CardInbox.selectLedger(getApplication(), 0)
-     token = null
      personal = null
      cache = LedgerCache()
      state = UiState()

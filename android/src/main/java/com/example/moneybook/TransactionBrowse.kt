@@ -48,9 +48,10 @@ internal fun TransactionBrowse(state: UiState, vm: MoneybookViewModel, calendar:
     var filters by remember { mutableStateOf(BrowseFilters()) }
     var filtering by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
+    val cardRevision by CardInbox.saved.collectAsState()
     val applied = if (calendar) BrowseFilters(from = day.toString(), to = day.toString()) else filters
 
-    LaunchedEffect(calendar, month, calendarRetry) {
+    LaunchedEffect(calendar, month, calendarRetry, cardRevision) {
         if (calendar) {
             daily = null
             calendarError = false
@@ -99,7 +100,7 @@ internal fun TransactionBrowse(state: UiState, vm: MoneybookViewModel, calendar:
             }
         }
 
-        key(applied, revision) {
+        key(applied, revision, cardRevision) {
             BrowseResults(applied, vm, open, day = if (calendar) day else null) {
                 if (calendar) {
                     CalendarGrid(month, day, daily.orEmpty(), { delta ->

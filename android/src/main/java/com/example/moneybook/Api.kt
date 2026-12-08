@@ -1,6 +1,5 @@
 package com.example.moneybook
 import com.google.gson.annotations.SerializedName
-import okhttp3.OkHttpClient
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import retrofit2.Retrofit
@@ -9,7 +8,10 @@ import retrofit2.http.*
 import java.time.OffsetDateTime
 
 data class AuthRequest(val email:String,val password:String,val nickname:String?=null)
-data class AuthResponse(val accessToken:String,val memberId:Long,val ledgerId:Long,val nickname:String)
+data class AuthResponse(val accessToken:String,val memberId:Long,val ledgerId:Long,val nickname:String,
+                        val refreshToken:String? = null)
+data class RefreshRequest(val refreshToken: String)
+data class AccessToken(val accessToken: String)
 data class LedgerChoice(val id: Long, val name: String, val shared: Boolean, val role: String)
 data class LedgerInvite(val code: String, val expiresAt: String, val role: String)
 data class LedgerParticipant(val id: Long, val nickname: String, val role: String)
@@ -122,6 +124,7 @@ interface MoneybookApi {
  suspend fun confirmReceipt(@Path("id") id:Long,@Body receipt:ReceiptConfirm):ReceiptResult
  @POST("api/v1/auth/signup") suspend fun signup(@Body body:AuthRequest):AuthResponse
  @POST("api/v1/auth/login") suspend fun login(@Body body:AuthRequest):AuthResponse
+ @POST("api/v1/auth/logout") suspend fun logout(@Body body: RefreshRequest)
  @GET("api/v1/ledgers/{id}/categories") suspend fun categories(@Path("id") id:Long):List<Category>
  @POST("api/v1/ledgers/{id}/categories") suspend fun addCategory(@Path("id") id:Long,@Body body:CategoryCreate):Category
  @GET("api/v1/ledgers/{id}/payment-methods") suspend fun payments(@Path("id") id:Long):List<PaymentMethod>
@@ -133,7 +136,4 @@ interface MoneybookApi {
      @Path("id") id: Long, @Header("Idempotency-Key") clientId: String, @Body body: TxCreate
  ): MoneyTx
  @GET("api/v1/ledgers/{id}/summary") suspend fun summary(@Path("id") id:Long,@Query("month") month:String):Summary
-}
-object ApiFactory {
- fun create(token:()->String?):MoneybookApi { val client=OkHttpClient.Builder().addInterceptor{chain->val b=chain.request().newBuilder();token()?.let{b.header("Authorization","Bearer $it")};chain.proceed(b.build())}.build();return Retrofit.Builder().baseUrl(BuildConfig.API_BASE_URL).client(client).addConverterFactory(GsonConverterFactory.create()).build().create(MoneybookApi::class.java) }
 }
